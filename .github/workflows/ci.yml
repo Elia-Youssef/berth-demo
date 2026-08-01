@@ -1,0 +1,182 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Go ${{ matrix.go-version }} on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+          - ubuntu-latest
+          - windows-latest
+        go-version:
+          - 1.25.x
+          - stable
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Set up Go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: ${{ matrix.go-version }}
+          cache: false
+      - name: Build
+        run: go build ./...
+      - name: Vet
+        run: go vet ./...
+      - name: Test
+        run: go test ./... -count=1
+
+  determinism:
+    name: Determinism scaffold
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Set up Go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: stable
+          cache: false
+      - name: Repeat tests
+        run: go test ./... -count=2 -shuffle=on
+
+  contention:
+    name: Contention scaffold
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Set up Go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: stable
+          cache: false
+      - name: Run race-enabled package tests
+        run: go test ./... -race -count=1
+      - name: Record harness status
+        shell: bash
+        run: echo "The dedicated contention harness will replace this package-wide race run when the engine is implemented." >> "$GITHUB_STEP_SUMMARY"
+
+  allocation-gate:
+    name: Allocation gate scaffold
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Set up Go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: stable
+          cache: false
+      - name: Compile the engine package
+        run: go test ./internal/engine -count=1
+      - name: Record gate status
+        shell: bash
+        run: echo "The isolated snapshot-read allocation assertion will replace this compile gate with the immutable engine." >> "$GITHUB_STEP_SUMMARY"
+
+  fuzz:
+    name: Fuzz scaffold
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Set up Go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: stable
+          cache: false
+      - name: Compile the journal package
+        run: go test ./internal/journal -count=1
+      - name: Record fuzz status
+        shell: bash
+        run: echo "Bounded frame-decoder fuzzing will replace this compile gate when the journal codec is implemented." >> "$GITHUB_STEP_SUMMARY"
+
+  lint:
+    name: Lint
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Set up Go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: stable
+          cache: false
+      - name: Run golangci-lint
+        uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
+        with:
+          version: v2.12.2
+          args: --timeout=5m
+
+  repository-checks:
+    name: Repository checks
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Check tracked paths and line endings
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path, PurePosixPath
+          import subprocess
+          import sys
+
+          tracked = subprocess.check_output(["git", "ls-files", "-z"]).split(b"\0")
+          files = [item.decode("utf-8") for item in tracked if item]
+          forbidden_names = {"Dockerfile", "Makefile", "package.json", "package-lock.json"}
+          forbidden_parts = {"dist", "node_modules"}
+          text_suffixes = {".css", ".go", ".html", ".js", ".json", ".jsonl", ".md", ".txt", ".yaml", ".yml"}
+          violations = []
+
+          for filename in files:
+              path = PurePosixPath(filename)
+              if path.name in forbidden_names or forbidden_parts.intersection(path.parts):
+                  violations.append(f"forbidden path: {filename}")
+              if path.suffix in text_suffixes and b"\r\n" in Path(filename).read_bytes():
+                  violations.append(f"CRLF text: {filename}")
+
+          if violations:
+              print("\n".join(violations), file=sys.stderr)
+              raise SystemExit(1)
+          PY
+
+  quality-gate:
+    name: Quality gate
+    if: always()
+    needs:
+      - test
+      - determinism
+      - contention
+      - allocation-gate
+      - fuzz
+      - lint
+      - repository-checks
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require every CI job
+        shell: bash
+        run: |
+          test "${{ needs.test.result }}" = "success"
+          test "${{ needs.determinism.result }}" = "success"
+          test "${{ needs.contention.result }}" = "success"
+          test "${{ needs.allocation-gate.result }}" = "success"
+          test "${{ needs.fuzz.result }}" = "success"
+          test "${{ needs.lint.result }}" = "success"
+          test "${{ needs.repository-checks.result }}" = "success"

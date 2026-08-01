@@ -1,0 +1,38 @@
+# Build and test output
+/build/
+/bin/
+/berth
+/berth.exe
+*.exe
+*.dll
+*.dylib
+*.so
+*.test
+*.out
+*.prof
+*.pprof
+*.coverprofile
+*.trace
+coverage*.txt
+coverage*.html
+/coverage/
+
+# Runtime data
+*.journal
+*.journal.*
+*.log
+
+# Local environment files
+.env
+.env.*
+!.env.example
+
+# Editor and operating-system debris
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+.DS_Store
+Thumbs.db
+Desktop.ini
