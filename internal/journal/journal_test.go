@@ -37,6 +37,9 @@ func TestAppenderAndReadAll(t *testing.T) {
 	if result.Truncated {
 		t.Fatal("complete stream reported truncated")
 	}
+	if result.ValidBytes != int64(stream.Len()) {
+		t.Fatalf("valid bytes = %d, want %d", result.ValidBytes, stream.Len())
+	}
 	if !reflect.DeepEqual(result.Frames, frames) {
 		t.Fatalf("frames = %#v, want %#v", result.Frames, frames)
 	}
@@ -107,6 +110,9 @@ func TestReadAllTruncatedFinalFrame(t *testing.T) {
 		if !reflect.DeepEqual(result.Frames, []Frame{first}) {
 			t.Fatalf("cut %d retained frames %#v", cut, result.Frames)
 		}
+		if result.ValidBytes != int64(secondStart) {
+			t.Fatalf("cut %d valid bytes = %d, want %d", cut, result.ValidBytes, secondStart)
+		}
 	}
 
 	result, err := ReadAll(bytes.NewReader(stream[:secondStart]))
@@ -115,6 +121,280 @@ func TestReadAllTruncatedFinalFrame(t *testing.T) {
 	}
 	if result.Truncated {
 		t.Fatal("clean frame boundary reported truncated")
+	}
+}
+
+func TestResumeAppenderHeaderOnly(t *testing.T) {
+	stream := encodedStream(t, -17)
+	result, err := ReadAll(bytes.NewReader(stream))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.ValidBytes != headerBytes || len(result.Frames) != 0 {
+		t.Fatalf("header-only result = %#v", result)
+	}
+
+	continued := bytes.NewBuffer(append([]byte(nil), stream...))
+	appender, err := ResumeAppender(continued, result)
+	if err != nil {
+		t.Fatal(err)
+	}
+	frame := Frame{Seq: 0, Command: core.Tick{Now: 1}, Outcome: core.Outcome{Version: 1}}
+	if err := appender.Append(frame); err != nil {
+		t.Fatal(err)
+	}
+	read, err := ReadAll(bytes.NewReader(continued.Bytes()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if read.Header != result.Header || !reflect.DeepEqual(read.Frames, []Frame{frame}) {
+		t.Fatalf("continued header-only journal = %#v", read)
+	}
+}
+
+func TestResumeAppenderInheritsLastSequenceAcrossGaps(t *testing.T) {
+	frames := []Frame{
+		{Seq: 2, Command: core.Tick{Now: 1}},
+		{Seq: 9, Command: core.Tick{Now: 2}},
+	}
+	stream := encodedStream(t, 0, frames...)
+	result, err := ReadAll(bytes.NewReader(stream))
+	if err != nil {
+		t.Fatal(err)
+	}
+	continued := bytes.NewBuffer(append([]byte(nil), stream...))
+	appender, err := ResumeAppender(continued, result)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := continued.Len()
+	for _, sequence := range []uint64{9, 8} {
+		if err := appender.Append(Frame{Seq: sequence, Command: core.Tick{}}); !errors.Is(err, ErrSequence) {
+			t.Fatalf("append sequence %d returned %v, want ErrSequence", sequence, err)
+		}
+		if continued.Len() != before {
+			t.Fatalf("rejected sequence %d wrote bytes", sequence)
+		}
+	}
+	next := Frame{Seq: 10, Command: core.Tick{Now: 3}}
+	if err := appender.Append(next); err != nil {
+		t.Fatal(err)
+	}
+	read, err := ReadAll(bytes.NewReader(continued.Bytes()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(read.Frames, append(frames, next)) {
+		t.Fatalf("continued frames = %#v", read.Frames)
+	}
+}
+
+func TestResumeAppenderRepairsInterruptedFrameAtEveryBoundary(t *testing.T) {
+	first := Frame{Seq: 4, Command: core.Tick{Now: 1}}
+	interrupted := Frame{Seq: 7, Command: core.Tick{Now: 2}}
+	complete := encodedStream(t, 0, first, interrupted)
+	firstEncoded, err := EncodeFrame(first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	frameStart := headerBytes + len(firstEncoded)
+	cuts := []int{
+		frameStart + 1,
+		frameStart + framePrefixBytes + 1,
+		len(complete) - 1,
+	}
+
+	for _, cut := range cuts {
+		result, err := ReadAll(bytes.NewReader(complete[:cut]))
+		if err != nil {
+			t.Fatalf("cut %d: %v", cut, err)
+		}
+		if !result.Truncated || result.ValidBytes != int64(frameStart) {
+			t.Fatalf("cut %d result = %#v", cut, result)
+		}
+
+		repaired := bytes.NewBuffer(append([]byte(nil), complete[:result.ValidBytes]...))
+		appender, err := ResumeAppender(repaired, result)
+		if err != nil {
+			t.Fatalf("cut %d resume: %v", cut, err)
+		}
+		if err := appender.Append(interrupted); err != nil {
+			t.Fatalf("cut %d append interrupted sequence: %v", cut, err)
+		}
+		read, err := ReadAll(bytes.NewReader(repaired.Bytes()))
+		if err != nil {
+			t.Fatalf("cut %d read repair: %v", cut, err)
+		}
+		if read.Truncated || !reflect.DeepEqual(read.Frames, []Frame{first, interrupted}) {
+			t.Fatalf("cut %d repaired result = %#v", cut, read)
+		}
+	}
+}
+
+func TestVerifiedReadResultCanBeReused(t *testing.T) {
+	stream := encodedStream(t, 0, Frame{Seq: 1, Command: core.Tick{}})
+	result, err := ReadAll(bytes.NewReader(stream))
+	if err != nil {
+		t.Fatal(err)
+	}
+	next := Frame{Seq: 2, Command: core.Tick{Now: 2}}
+	outputs := make([][]byte, 2)
+	for index := range outputs {
+		continued := bytes.NewBuffer(append([]byte(nil), stream...))
+		appender, err := ResumeAppender(continued, result)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := appender.Append(next); err != nil {
+			t.Fatal(err)
+		}
+		outputs[index] = append([]byte(nil), continued.Bytes()...)
+	}
+	if !bytes.Equal(outputs[0], outputs[1]) {
+		t.Fatal("reusing verified result produced different journals")
+	}
+}
+
+func TestResumeAppenderAtMaximumSequenceCannotAppend(t *testing.T) {
+	stream := encodedStream(t, 0, Frame{Seq: ^uint64(0), Command: core.Tick{}})
+	result, err := ReadAll(bytes.NewReader(stream))
+	if err != nil {
+		t.Fatal(err)
+	}
+	continued := bytes.NewBuffer(append([]byte(nil), stream...))
+	appender, err := ResumeAppender(continued, result)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := continued.Len()
+	if err := appender.Append(Frame{Seq: ^uint64(0), Command: core.Tick{}}); !errors.Is(err, ErrSequence) {
+		t.Fatalf("append at maximum returned %v, want ErrSequence", err)
+	}
+	if continued.Len() != before {
+		t.Fatal("maximum-sequence rejection wrote bytes")
+	}
+}
+
+func TestResumeAppenderRejectsUnverifiedAndModifiedResults(t *testing.T) {
+	stream := encodedStream(t, 7,
+		Frame{Seq: 3, Command: core.Tick{Now: 1}},
+		Frame{Seq: 8, Command: core.Tick{Now: 2}},
+	)
+	verified, err := ReadAll(bytes.NewReader(stream))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for name, result := range map[string]ReadResult{
+		"literal": {},
+		"valid-bytes": func() ReadResult {
+			result := verified
+			result.ValidBytes--
+			return result
+		}(),
+		"origin": func() ReadResult {
+			result := verified
+			result.Header.Origin++
+			return result
+		}(),
+		"truncated": func() ReadResult {
+			result := verified
+			result.Truncated = !result.Truncated
+			return result
+		}(),
+		"missing-frame": func() ReadResult {
+			result := verified
+			result.Frames = nil
+			return result
+		}(),
+		"changed-sequence": func() ReadResult {
+			result := verified
+			result.Frames = append([]Frame(nil), result.Frames...)
+			result.Frames[0].Seq++
+			return result
+		}(),
+		"changed-command": func() ReadResult {
+			result := verified
+			result.Frames = append([]Frame(nil), result.Frames...)
+			result.Frames[0].Command = core.Tick{Now: 99}
+			return result
+		}(),
+		"changed-outcome": func() ReadResult {
+			result := verified
+			result.Frames = append([]Frame(nil), result.Frames...)
+			result.Frames[0].Outcome.Version++
+			return result
+		}(),
+	} {
+		if _, err := ResumeAppender(io.Discard, result); err == nil {
+			t.Fatalf("%s result resumed successfully", name)
+		}
+	}
+
+	unsupported := verified
+	unsupported.Header.Version++
+	if _, err := ResumeAppender(io.Discard, unsupported); !errors.Is(err, ErrUnsupportedVersion) {
+		t.Fatalf("unsupported result returned %v, want ErrUnsupportedVersion", err)
+	}
+	nonIncreasing := verified
+	nonIncreasing.Frames = append([]Frame(nil), nonIncreasing.Frames...)
+	nonIncreasing.Frames[1].Seq = nonIncreasing.Frames[0].Seq
+	if _, err := ResumeAppender(io.Discard, nonIncreasing); !errors.Is(err, ErrSequence) {
+		t.Fatalf("non-increasing result returned %v, want ErrSequence", err)
+	}
+
+	corrupt := append([]byte(nil), stream...)
+	corrupt[len(corrupt)-1] ^= 1
+	unverified, err := ReadAll(bytes.NewReader(corrupt))
+	if !errors.Is(err, ErrCorrupt) {
+		t.Fatalf("corrupt read returned %v", err)
+	}
+	if _, err := ResumeAppender(io.Discard, unverified); !errors.Is(err, ErrCorrupt) {
+		t.Fatalf("corrupt result resumed with %v, want ErrCorrupt", err)
+	}
+}
+
+func TestResumeAppenderSealsNestedCommandSlices(t *testing.T) {
+	frame := Frame{
+		Seq: 1,
+		Command: core.Allocate{
+			SessionName: "session",
+			Players:     []core.PlayerID{1},
+			PlayerNames: []string{"player"},
+		},
+	}
+	result, err := ReadAll(bytes.NewReader(encodedStream(t, 0, frame)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	command := result.Frames[0].Command.(core.Allocate)
+	command.Players[0]++
+	result.Frames[0].Command = command
+	if _, err := ResumeAppender(io.Discard, result); !errors.Is(err, ErrCorrupt) {
+		t.Fatalf("mutated roster resumed with %v, want ErrCorrupt", err)
+	}
+}
+
+func TestResumeAppenderRejectsReplayDivergenceResult(t *testing.T) {
+	command := core.PodAdd{Pod: 0, PodName: "pod", Fleet: 0, FleetName: "fleet", Capacity: 1}
+	frame := Frame{Seq: 1, Command: command, Outcome: core.Outcome{Version: 99}}
+	_, result, err := Recover(bytes.NewReader(encodedStream(t, 0, frame)))
+	var divergence *DivergenceError
+	if !errors.As(err, &divergence) {
+		t.Fatalf("Recover returned %v, want DivergenceError", err)
+	}
+	if _, err := ResumeAppender(io.Discard, result); !errors.Is(err, ErrCorrupt) {
+		t.Fatalf("divergent result resumed with %v, want ErrCorrupt", err)
+	}
+}
+
+func TestResumeAppenderRejectsNilWriter(t *testing.T) {
+	result, err := ReadAll(bytes.NewReader(encodedStream(t, 0)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ResumeAppender(nil, result); !errors.Is(err, ErrCorrupt) {
+		t.Fatalf("ResumeAppender returned %v, want ErrCorrupt", err)
 	}
 }
 

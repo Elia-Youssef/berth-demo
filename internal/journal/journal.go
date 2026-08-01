@@ -1,6 +1,7 @@
 package journal
 
 import (
+	"bytes"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -53,9 +54,18 @@ type Frame struct {
 
 // ReadResult contains every verified complete frame in a journal.
 type ReadResult struct {
-	Header    Header
-	Frames    []Frame
-	Truncated bool
+	Header     Header
+	Frames     []Frame
+	Truncated  bool
+	ValidBytes int64
+	resume     *resumeState
+}
+
+type resumeState struct {
+	header     Header
+	validBytes int64
+	truncated  bool
+	frames     []Frame
 }
 
 // Appender writes one journal header followed by increasing frames.
@@ -81,6 +91,44 @@ func NewAppender(w io.Writer, origin core.Instant) (*Appender, error) {
 	}
 
 	return &Appender{w: w}, nil
+}
+
+// ResumeAppender continues a successfully verified journal without writing a
+// second header. The writer must already be positioned at result.ValidBytes.
+func ResumeAppender(w io.Writer, result ReadResult) (*Appender, error) {
+	if w == nil {
+		return nil, fmt.Errorf("%w: nil writer", ErrCorrupt)
+	}
+	if result.Header.Version != FormatVersion {
+		return nil, fmt.Errorf("%w: %d", ErrUnsupportedVersion, result.Header.Version)
+	}
+	if result.resume == nil {
+		return nil, fmt.Errorf("%w: read result is not verified", ErrCorrupt)
+	}
+	verified := result.resume
+	if result.Header != verified.header || result.ValidBytes != verified.validBytes ||
+		result.Truncated != verified.truncated || result.ValidBytes < headerBytes ||
+		len(result.Frames) != len(verified.frames) {
+		return nil, fmt.Errorf("%w: read result was modified", ErrCorrupt)
+	}
+
+	var lastSeq uint64
+	for index, frame := range result.Frames {
+		if index > 0 && frame.Seq <= lastSeq {
+			return nil, fmt.Errorf("%w: got %d after %d", ErrSequence, frame.Seq, lastSeq)
+		}
+		encoded, err := EncodeFrame(frame)
+		if err != nil {
+			return nil, fmt.Errorf("%w: modified frame %d: %v", ErrCorrupt, index, err)
+		}
+		verifiedEncoded, err := EncodeFrame(verified.frames[index])
+		if err != nil || !bytes.Equal(encoded, verifiedEncoded) {
+			return nil, fmt.Errorf("%w: read result was modified", ErrCorrupt)
+		}
+		lastSeq = frame.Seq
+	}
+
+	return &Appender{w: w, lastSeq: lastSeq, hasSeq: len(result.Frames) != 0}, nil
 }
 
 // Append writes one frame after verifying that its sequence increases.
@@ -128,6 +176,7 @@ func ReadAll(r io.Reader) (ReadResult, error) {
 		return result, fmt.Errorf("%w: %d", ErrUnsupportedVersion, result.Header.Version)
 	}
 	result.Header.Origin = core.Instant(int64(binary.BigEndian.Uint64(header[6:14])))
+	result.ValidBytes = headerBytes
 
 	var lastSeq uint64
 	var hasSeq bool
@@ -136,11 +185,11 @@ func ReadAll(r io.Reader) (ReadResult, error) {
 		n, err := io.ReadFull(r, prefix)
 		if err != nil {
 			if errors.Is(err, io.EOF) && n == 0 {
-				return result, nil
+				return verifiedReadResult(result), nil
 			}
 			if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
 				result.Truncated = true
-				return result, nil
+				return verifiedReadResult(result), nil
 			}
 			return result, fmt.Errorf("read frame length: %w", err)
 		}
@@ -154,7 +203,7 @@ func ReadAll(r io.Reader) (ReadResult, error) {
 		if _, err := io.ReadFull(r, encoded[framePrefixBytes:]); err != nil {
 			if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
 				result.Truncated = true
-				return result, nil
+				return verifiedReadResult(result), nil
 			}
 			return result, fmt.Errorf("read frame body: %w", err)
 		}
@@ -168,6 +217,10 @@ func ReadAll(r io.Reader) (ReadResult, error) {
 		}
 
 		result.Frames = append(result.Frames, frame)
+		if result.ValidBytes > int64(^uint64(0)>>1)-int64(len(encoded)) {
+			return result, fmt.Errorf("%w: journal byte count overflow", ErrCorrupt)
+		}
+		result.ValidBytes += int64(len(encoded))
 		lastSeq = frame.Seq
 		hasSeq = true
 	}
@@ -184,6 +237,7 @@ func Recover(r io.Reader) (*core.State, ReadResult, error) {
 	for _, frame := range result.Frames {
 		next, recomputed, _, applyErr := state.Apply(frame.Command)
 		if applyErr != nil {
+			result.resume = nil
 			return nil, result, &DivergenceError{
 				Seq:        frame.Seq,
 				Recorded:   frame.Outcome,
@@ -192,6 +246,7 @@ func Recover(r io.Reader) (*core.State, ReadResult, error) {
 			}
 		}
 		if recomputed != frame.Outcome {
+			result.resume = nil
 			return nil, result, &DivergenceError{
 				Seq:        frame.Seq,
 				Recorded:   frame.Outcome,
@@ -202,6 +257,31 @@ func Recover(r io.Reader) (*core.State, ReadResult, error) {
 	}
 
 	return state, result, nil
+}
+
+func verifiedReadResult(result ReadResult) ReadResult {
+	frames := make([]Frame, len(result.Frames))
+	for index, frame := range result.Frames {
+		frames[index] = cloneFrame(frame)
+	}
+	result.resume = &resumeState{
+		header:     result.Header,
+		validBytes: result.ValidBytes,
+		truncated:  result.Truncated,
+		frames:     frames,
+	}
+	return result
+}
+
+func cloneFrame(frame Frame) Frame {
+	command, ok := frame.Command.(core.Allocate)
+	if !ok {
+		return frame
+	}
+	command.Players = append([]core.PlayerID(nil), command.Players...)
+	command.PlayerNames = append([]string(nil), command.PlayerNames...)
+	frame.Command = command
+	return frame
 }
 
 // DivergenceError reports the first journal outcome that replay cannot prove.
