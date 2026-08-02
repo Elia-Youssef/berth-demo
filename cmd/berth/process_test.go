@@ -31,12 +31,19 @@ type runningServe struct {
 }
 
 func startRunningServe(t *testing.T, journalPath string) *runningServe {
+	return startRunningServeWithUI(t, journalPath, false)
+}
+
+func startRunningServeWithUI(t *testing.T, journalPath string, withUI bool) *runningServe {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	stdoutReader, stdoutWriter := io.Pipe()
 	stderr := &bytes.Buffer{}
 	done := make(chan int, 1)
-	args := []string{"serve", "--port", "0", "--no-ui"}
+	args := []string{"serve", "--port", "0"}
+	if !withUI {
+		args = append(args, "--no-ui")
+	}
 	if journalPath != "" {
 		args = append(args, "--journal", journalPath)
 	}

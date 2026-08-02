@@ -65,14 +65,20 @@ type holdWire struct {
 	Open     bool         `json:"open"`
 }
 
+type presentationWire struct {
+	CapacityLine       string `json:"capacity_line"`
+	ReconciliationLine string `json:"reconciliation_line"`
+}
+
 type stateEnvelope struct {
-	Version     string        `json:"version"`
-	Fingerprint string        `json:"fingerprint"`
-	Now         core.Instant  `json:"now"`
-	Fleets      []fleetWire   `json:"fleets"`
-	Pods        []podWire     `json:"pods"`
-	Sessions    []sessionWire `json:"sessions"`
-	Holds       []holdWire    `json:"holds"`
+	Version      string           `json:"version"`
+	Fingerprint  string           `json:"fingerprint"`
+	Now          core.Instant     `json:"now"`
+	Presentation presentationWire `json:"presentation"`
+	Fleets       []fleetWire      `json:"fleets"`
+	Pods         []podWire        `json:"pods"`
+	Sessions     []sessionWire    `json:"sessions"`
+	Holds        []holdWire       `json:"holds"`
 }
 
 func makeStateEnvelope(state *core.State) (stateEnvelope, error) {
@@ -80,13 +86,14 @@ func makeStateEnvelope(state *core.State) (stateEnvelope, error) {
 		return stateEnvelope{}, errors.New("nil state snapshot")
 	}
 	envelope := stateEnvelope{
-		Version:     formatUint64(state.Version()),
-		Fingerprint: formatFingerprint(state.Fingerprint()),
-		Now:         state.Now(),
-		Fleets:      []fleetWire{},
-		Pods:        []podWire{},
-		Sessions:    []sessionWire{},
-		Holds:       []holdWire{},
+		Version:      formatUint64(state.Version()),
+		Fingerprint:  formatFingerprint(state.Fingerprint()),
+		Now:          state.Now(),
+		Presentation: makePresentation(state),
+		Fleets:       []fleetWire{},
+		Pods:         []podWire{},
+		Sessions:     []sessionWire{},
+		Holds:        []holdWire{},
 	}
 	for _, fleet := range state.Fleets() {
 		envelope.Fleets = append(envelope.Fleets, fleetWire{ID: uint32(fleet.ID), Name: fleet.Name})
@@ -153,6 +160,46 @@ func makeStateEnvelope(state *core.State) (stateEnvelope, error) {
 		})
 	}
 	return envelope, nil
+}
+
+func makePresentation(state *core.State) presentationWire {
+	var capacity uint64
+	var free uint64
+	var reserved uint64
+	var occupied uint64
+	var held uint64
+	var draining uint64
+	for _, pod := range state.Pods() {
+		capacity += uint64(pod.Capacity)
+		free += uint64(pod.Occ.Count(core.Free))
+		reserved += uint64(pod.Occ.Count(core.Reserved))
+		occupied += uint64(pod.Occ.Count(core.Occupied))
+		held += uint64(pod.Occ.Count(core.HeldForReconnect))
+		draining += uint64(pod.Occ.Count(core.Draining))
+	}
+
+	partition := "BALANCED"
+	if free+reserved+occupied+held+draining != capacity {
+		partition = "UNBALANCED"
+	}
+
+	var claimed uint64
+	for _, session := range state.Sessions() {
+		claimed += uint64(session.ClaimedSeats)
+	}
+	accounted := reserved + occupied + held
+	reconciliation := "RECONCILED"
+	if claimed != accounted {
+		reconciliation = fmt.Sprintf("DIVERGED — %d session seats against %d pod seats", claimed, accounted)
+	}
+
+	return presentationWire{
+		CapacityLine: fmt.Sprintf(
+			"%d = %d FREE + %d RSV + %d OCC + %d HELD + %d DRAIN | %s",
+			capacity, free, reserved, occupied, held, draining, partition,
+		),
+		ReconciliationLine: reconciliation,
+	}
 }
 
 type outcomeWire struct {

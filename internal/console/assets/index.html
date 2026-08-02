@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>berth | session control</title>
+  <link rel="stylesheet" href="/assets/berth.css">
+</head>
+<body>
+  <main class="shell">
+    <header class="masthead">
+      <div>
+        <p class="eyebrow">BERTH / OPERATOR CONSOLE</p>
+        <h1>Multiplayer session control</h1>
+        <p class="boundary">Authoritative for placement, player-seat capacity, fencing, and recovery. No gameplay or client simulation runs here.</p>
+      </div>
+      <dl class="head-stats" aria-label="Published state">
+        <div><dt>VERSION</dt><dd id="version">—</dd></div>
+        <div><dt>FINGERPRINT</dt><dd id="fingerprint">—</dd></div>
+        <div><dt>MODE</dt><dd id="mode">CONNECTING</dd></div>
+      </dl>
+    </header>
+
+    <section class="control-bar" aria-label="Incident controls">
+      <button id="drop-ack" type="button" disabled>Drop the ack</button>
+      <button id="kill-pod" type="button" disabled>Kill pod-0</button>
+      <button id="replay" type="button">Replay journal</button>
+      <button id="skip" type="button" hidden>Skip playback</button>
+      <button id="return-head" type="button" hidden>Return to head</button>
+      <output id="control-status" class="status" aria-live="polite">Loading published state…</output>
+    </section>
+
+    <section class="screen" aria-labelledby="fleet-title">
+      <div class="section-heading">
+        <div><p class="eyebrow">SCREEN 01</p><h2 id="fleet-title">Fleet seats</h2></div>
+        <div class="verdicts"><p id="capacity-line">Waiting for the server capacity line.</p><p id="reconciliation-line">Waiting for server reconciliation.</p></div>
+      </div>
+      <p class="legend">Seat buckets: free, Reserved (a seat awaiting confirmation), occupied, held for reconnect, and draining. A draining seat is distinct from a draining game-server process.</p>
+      <div id="fleet" class="fleet" aria-live="polite"></div>
+    </section>
+
+    <section class="screen" aria-labelledby="waterfall-title">
+      <div class="section-heading"><div><p class="eyebrow">SCREEN 02</p><h2 id="waterfall-title">Allocation waterfall</h2></div><p id="waterfall-meta" class="muted">Select an allocation from the timeline.</p></div>
+      <div class="table-wrap"><table><thead><tr><th scope="col">ORDER</th><th scope="col">POD</th><th scope="col">REMAINING</th><th scope="col">NODE FILL</th><th scope="col">DECIDED BY</th><th scope="col">REJECTION</th></tr></thead><tbody id="waterfall"></tbody></table></div>
+    </section>
+
+    <section class="screen" aria-labelledby="timeline-title">
+      <div class="section-heading"><div><p class="eyebrow">SCREEN 03</p><h2 id="timeline-title">Journal timeline</h2></div><p class="muted">Durable command order and retained observations.</p></div>
+      <div id="timeline" class="timeline" aria-live="polite"></div>
+      <div class="diff-controls">
+        <label>State A <select id="diff-a" aria-label="State A version"><option value="">Choose a frame</option></select></label>
+        <label>State B <select id="diff-b" aria-label="State B version"><option value="">Choose a frame</option></select></label>
+        <button id="compare" type="button" disabled>Compare retained states</button>
+      </div>
+      <div id="diff" class="diff" aria-live="polite"></div>
+    </section>
+  </main>
+  <script src="/assets/berth.js"></script>
+</body>
+</html>

@@ -167,6 +167,125 @@ func TestOwnedTemporaryJournalRelease(t *testing.T) {
 	}
 }
 
+func TestServeDefaultRoutesConsoleAndPreservesAPI(t *testing.T) {
+	running := startRunningServeWithUI(t, "", true)
+	client := &http.Client{Timeout: 5 * time.Second}
+
+	root := requestResponse(t, client, http.MethodGet, running.baseURL, "", "")
+	defer closeResponse(root)
+	if root.StatusCode != http.StatusOK {
+		t.Fatalf("root status = %d, want 200", root.StatusCode)
+	}
+	if got := root.Header.Get("Content-Type"); got != "text/html; charset=utf-8" {
+		t.Fatalf("root Content-Type = %q", got)
+	}
+
+	for _, asset := range []struct {
+		path        string
+		contentType string
+	}{
+		{path: "assets/berth.css", contentType: "text/css; charset=utf-8"},
+		{path: "assets/berth.js", contentType: "application/javascript; charset=utf-8"},
+	} {
+		response := requestResponse(t, client, http.MethodGet, running.baseURL+asset.path, "", "")
+		if response.StatusCode != http.StatusOK {
+			closeResponse(response)
+			t.Fatalf("%s status = %d, want 200", asset.path, response.StatusCode)
+		}
+		if got := response.Header.Get("Content-Type"); got != asset.contentType {
+			closeResponse(response)
+			t.Fatalf("%s Content-Type = %q, want %q", asset.path, got, asset.contentType)
+		}
+		closeResponse(response)
+	}
+
+	state := requestJSON(t, client, http.MethodGet, running.baseURL+"api/v1/state", "", "", http.StatusOK)
+	assertStringField(t, state, "version", "0")
+	for _, path := range []string{"api/not-real", "api/v1/state/"} {
+		invalidAPI := requestResponse(t, client, http.MethodGet, running.baseURL+path, "", "")
+		if invalidAPI.StatusCode != http.StatusNotFound || invalidAPI.Header.Get("Content-Type") != "application/problem+json" {
+			closeResponse(invalidAPI)
+			t.Fatalf("invalid API response for %s = %d %#v", path, invalidAPI.StatusCode, invalidAPI.Header)
+		}
+		closeResponse(invalidAPI)
+	}
+}
+
+func TestServeNoUIKeepsRootAsAPIProblem(t *testing.T) {
+	running := startRunningServe(t, "")
+	response := requestResponse(t, &http.Client{Timeout: 5 * time.Second}, http.MethodGet, running.baseURL, "", "")
+	defer closeResponse(response)
+	if response.StatusCode != http.StatusNotFound || response.Header.Get("Content-Type") != "application/problem+json" {
+		t.Fatalf("no-ui root response = %d %#v", response.StatusCode, response.Header)
+	}
+}
+
+func TestServeOpenUsesInjectedOpenerAfterStartup(t *testing.T) {
+	t.Run("success", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		stdoutReader, stdoutWriter := io.Pipe()
+		var stderr bytes.Buffer
+		done := make(chan int, 1)
+		go func() {
+			done <- runServeWithGracePeriodAndOpener(ctx, []string{"--port", "0", "--open"}, stdoutWriter, &stderr, 50*time.Millisecond, func(target string) error {
+				response, err := (&http.Client{Timeout: 5 * time.Second}).Get(target + "healthz")
+				if err != nil {
+					return err
+				}
+				defer closeResponse(response)
+				if response.StatusCode != http.StatusOK {
+					return fmt.Errorf("health status = %d", response.StatusCode)
+				}
+				cancel()
+				return nil
+			})
+			_ = stdoutWriter.Close()
+		}()
+		urlLine, err := bufio.NewReader(stdoutReader).ReadString('\n')
+		if err != nil {
+			t.Fatalf("read startup URL: %v", err)
+		}
+		if !strings.HasPrefix(urlLine, "http://127.0.0.1:") {
+			t.Fatalf("startup URL = %q", urlLine)
+		}
+		waitServeExit(t, done, exitOK, &stderr)
+	})
+
+	t.Run("failure", func(t *testing.T) {
+		stdoutReader, stdoutWriter := io.Pipe()
+		var stderr bytes.Buffer
+		done := make(chan int, 1)
+		go func() {
+			done <- runServeWithGracePeriodAndOpener(context.Background(), []string{"--port", "0", "--open"}, stdoutWriter, &stderr, 50*time.Millisecond, func(string) error {
+				return fmt.Errorf("browser unavailable")
+			})
+			_ = stdoutWriter.Close()
+		}()
+		if _, err := bufio.NewReader(stdoutReader).ReadString('\n'); err != nil {
+			t.Fatalf("read startup URL: %v", err)
+		}
+		waitServeExit(t, done, exitRuntime, &stderr)
+		if !strings.Contains(stderr.String(), "open operations console: browser unavailable") {
+			t.Fatalf("stderr = %q", stderr.String())
+		}
+	})
+}
+
+func waitServeExit(t *testing.T, done <-chan int, want int, stderr *bytes.Buffer) {
+	t.Helper()
+	waitContext, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	select {
+	case got := <-done:
+		if got != want {
+			t.Fatalf("serve exit = %d, want %d; stderr=%q", got, want, stderr.String())
+		}
+	case <-waitContext.Done():
+		t.Fatal("serve did not stop")
+	}
+}
+
 func requestJSON(t *testing.T, client *http.Client, method, target, body, contentType string, wantStatus int) map[string]any {
 	t.Helper()
 	response := requestResponse(t, client, method, target, body, contentType)

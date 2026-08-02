@@ -22,7 +22,6 @@ func TestRunDispatch(t *testing.T) {
 		{name: "verify unavailable", args: []string{"verify"}, wantCode: exitFeatureUnavailable, wantStderr: "unavailable"},
 		{name: "demo remains unavailable with options", args: []string{"demo", "--unknown"}, wantCode: exitFeatureUnavailable, wantStderr: "unavailable"},
 		{name: "serve help", args: []string{"serve", "--help"}, wantCode: exitOK, wantStdout: "usage: berth serve"},
-		{name: "serve needs no ui", args: []string{"serve"}, wantCode: exitFeatureUnavailable, wantStderr: "--no-ui"},
 		{name: "naive unavailable", args: []string{"serve", "--no-ui", "--engine", "naive"}, wantCode: exitFeatureUnavailable, wantStderr: "naive engine"},
 		{name: "unknown engine", args: []string{"serve", "--no-ui", "--engine", "other"}, wantCode: exitUsage, wantStderr: "unknown engine"},
 		{name: "invalid port", args: []string{"serve", "--no-ui", "--port", "65536"}, wantCode: exitUsage, wantStderr: "port must"},
@@ -51,6 +50,18 @@ func TestRunDispatch(t *testing.T) {
 				t.Errorf("stderr = %q, want substring %q", stderr.String(), test.wantStderr)
 			}
 		})
+	}
+}
+
+func TestServeDefaultsToOperationsConsole(t *testing.T) {
+	var stdout bytes.Buffer
+	var stderr bytes.Buffer
+	options, code := parseServeOptions(nil, &stdout, &stderr)
+	if code != exitOK {
+		t.Fatalf("parseServeOptions() exit code = %d, stderr=%q", code, stderr.String())
+	}
+	if options.noUI {
+		t.Fatal("default serve unexpectedly disables the operations console")
 	}
 }
 
