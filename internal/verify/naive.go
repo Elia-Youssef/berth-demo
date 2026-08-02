@@ -28,6 +28,16 @@ type DoubleIssueError struct {
 	Sessions []core.SessionID
 }
 
+// NaiveEvidence is the fully verified, read-only result of the deterministic
+// naive negative control. Engine admission is closed before this value is
+// returned, while its retained head, records, and snapshots remain available
+// for evidence presentation.
+type NaiveEvidence struct {
+	Engine  *engine.Naive
+	Issue   *DoubleIssueError
+	Version uint64
+}
+
 // Error implements error.
 func (e *DoubleIssueError) Error() string {
 	if e == nil {
@@ -36,23 +46,23 @@ func (e *DoubleIssueError) Error() string {
 	return fmt.Sprintf("double issue at sequence %d: pod %s capacity %d, issued %d, sessions %v", e.Seq, e.Pod, e.Capacity, e.Issued, e.Sessions)
 }
 
-// RunNaiveControl derives and executes the deterministic negative control from canonical inventory.
-// A successful control returns a typed DoubleIssueError; nil means the unsafe engine failed to fail.
-func RunNaiveControl(ctx context.Context, scenario []byte, store engine.JournalStore) (runErr error) {
+// PrepareNaiveControl derives, runs, and fully verifies the deterministic negative control from canonical inventory.
+// It returns an already-shut-down engine so evidence consumers cannot submit new commands.
+func PrepareNaiveControl(ctx context.Context, scenario []byte, store engine.JournalStore) (evidence *NaiveEvidence, runErr error) {
 	if ctx == nil || store == nil {
-		return errors.New("naive control requires context and journal store")
+		return nil, errors.New("naive control requires context and journal store")
 	}
 	inputs, err := api.DecodeJSONLInputs(bytes.NewReader(scenario))
 	if err != nil {
-		return fmt.Errorf("decode naive control inventory: %w", err)
+		return nil, fmt.Errorf("decode naive control inventory: %w", err)
 	}
 	podInput, err := firstPodInput(inputs)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	plan, capacity, err := buildNaiveControlPlan(podInput)
 	if err != nil {
-		return err
+		return nil, err
 	}
 
 	naive, err := engine.NewNaive(engine.NaiveConfig{
@@ -60,7 +70,7 @@ func RunNaiveControl(ctx context.Context, scenario []byte, store engine.JournalS
 		Window: engine.NaiveWindow{First: naiveFirstWindowSequence, Second: naiveSecondWindowSequence},
 	})
 	if err != nil {
-		return fmt.Errorf("start naive control: %w", err)
+		return nil, fmt.Errorf("start naive control: %w", err)
 	}
 	stopped := false
 	defer func() {
@@ -73,42 +83,52 @@ func RunNaiveControl(ctx context.Context, scenario []byte, store engine.JournalS
 
 	for _, submission := range plan[:naiveFirstWindowSequence] {
 		if err := submitNaiveControl(ctx, naive, submission); err != nil {
-			return err
+			return nil, err
 		}
 	}
 	if err := submitNaiveWindow(ctx, naive, plan[naiveFirstWindowSequence], plan[naiveSecondWindowSequence]); err != nil {
-		return err
+		return nil, err
 	}
 	if err := submitNaiveControl(ctx, naive, plan[7]); err != nil {
-		return err
+		return nil, err
 	}
 
 	lost := naive.LostUpdate()
 	if lost == nil || lost.Seq != naiveSecondWindowSequence || lost.SnapshotVersion >= lost.HeadVersion || lost.CandidateVersion != lost.HeadVersion {
-		return fmt.Errorf("naive control did not record the pinned lost update: %#v", lost)
+		return nil, fmt.Errorf("naive control did not record the pinned lost update: %#v", lost)
 	}
 	head := naive.Snapshot()
 	records := naive.Records(0, 7)
 	issueErr := VerifyNaiveHistory(records, head, lost.Seq)
 	var issue *DoubleIssueError
 	if !errors.As(issueErr, &issue) {
-		return issueErr
+		return nil, issueErr
 	}
 	if issue.Pod != 0 || issue.Capacity != capacity {
-		return fmt.Errorf("naive issue does not match derived inventory: %#v", issue)
+		return nil, fmt.Errorf("naive issue does not match derived inventory: %#v", issue)
 	}
 	if err := naive.Shutdown(context.Background()); err != nil {
-		return fmt.Errorf("shut down naive control: %w", err)
+		return nil, fmt.Errorf("shut down naive control: %w", err)
 	}
 	stopped = true
 	diverged, err := journalReplayDiverges(store, head)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if !diverged {
-		return errors.New("naive journal replay unexpectedly reproduces the published head")
+		return nil, errors.New("naive journal replay unexpectedly reproduces the published head")
 	}
-	return issue
+	return &NaiveEvidence{Engine: naive, Issue: issue, Version: lost.HeadVersion}, nil
+}
+
+// RunNaiveControl derives and executes the deterministic negative control from canonical inventory.
+// A successful control returns a typed DoubleIssueError; nil means the unsafe engine failed to fail.
+func RunNaiveControl(ctx context.Context, scenario []byte, store engine.JournalStore) error {
+	evidence, err := PrepareNaiveControl(ctx, scenario, store)
+	if err != nil {
+		return err
+	}
+	return evidence.Issue
 }
 
 func firstPodInput(inputs []api.JSONLInput) (api.CommandInput, error) {

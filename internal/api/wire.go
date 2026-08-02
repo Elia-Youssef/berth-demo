@@ -70,6 +70,15 @@ type presentationWire struct {
 	ReconciliationLine string `json:"reconciliation_line"`
 }
 
+// HistoryDivergence is verified journal-to-head evidence for a retained state
+// range. It changes only the server-produced reconciliation verdict.
+type HistoryDivergence struct {
+	Version  uint64
+	Sequence uint64
+	Capacity uint16
+	Issued   uint32
+}
+
 type stateEnvelope struct {
 	Version      string           `json:"version"`
 	Fingerprint  string           `json:"fingerprint"`
@@ -82,6 +91,10 @@ type stateEnvelope struct {
 }
 
 func makeStateEnvelope(state *core.State) (stateEnvelope, error) {
+	return makeStateEnvelopeWithHistoryDivergence(state, nil)
+}
+
+func makeStateEnvelopeWithHistoryDivergence(state *core.State, divergence *HistoryDivergence) (stateEnvelope, error) {
 	if state == nil {
 		return stateEnvelope{}, errors.New("nil state snapshot")
 	}
@@ -89,7 +102,7 @@ func makeStateEnvelope(state *core.State) (stateEnvelope, error) {
 		Version:      formatUint64(state.Version()),
 		Fingerprint:  formatFingerprint(state.Fingerprint()),
 		Now:          state.Now(),
-		Presentation: makePresentation(state),
+		Presentation: makePresentation(state, divergence),
 		Fleets:       []fleetWire{},
 		Pods:         []podWire{},
 		Sessions:     []sessionWire{},
@@ -162,7 +175,7 @@ func makeStateEnvelope(state *core.State) (stateEnvelope, error) {
 	return envelope, nil
 }
 
-func makePresentation(state *core.State) presentationWire {
+func makePresentation(state *core.State, divergence *HistoryDivergence) presentationWire {
 	var capacity uint64
 	var free uint64
 	var reserved uint64
@@ -191,6 +204,13 @@ func makePresentation(state *core.State) presentationWire {
 	reconciliation := "RECONCILED"
 	if claimed != accounted {
 		reconciliation = fmt.Sprintf("DIVERGED — %d session seats against %d pod seats", claimed, accounted)
+	}
+
+	if divergence != nil && state.Version() >= divergence.Version {
+		reconciliation = fmt.Sprintf(
+			"DIVERGED at seq %d — %d seats issued against capacity %d",
+			divergence.Sequence, divergence.Issued, divergence.Capacity,
+		)
 	}
 
 	return presentationWire{

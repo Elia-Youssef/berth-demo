@@ -6,20 +6,47 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net"
+	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
+	"time"
 
+	"github.com/Elia-Youssef/berth-demo/internal/api"
 	"github.com/Elia-Youssef/berth-demo/internal/verify"
 )
 
-const verifyUsage = "usage: berth verify [--scenario PATH] [--emit-baseline] [--print-fingerprint] [--engine fenced|naive]\n"
+const verifyUsage = "usage: berth verify [--scenario PATH] [--emit-baseline] [--print-fingerprint] [--engine fenced|naive] [--present [--port PORT] [--open]]\n"
 
 type verifyOptions struct {
 	scenario         singlePathValue
 	emitBaseline     bool
 	printFingerprint bool
 	engine           string
+	present          bool
+	port             singlePortValue
+	open             bool
 	help             bool
+}
+
+type singlePortValue struct {
+	value int
+	count int
+}
+
+func (v *singlePortValue) String() string {
+	return strconv.Itoa(v.value)
+}
+
+func (v *singlePortValue) Set(value string) error {
+	parsed, err := strconv.Atoi(value)
+	if err != nil {
+		return err
+	}
+	v.value = parsed
+	v.count++
+	return nil
 }
 
 func runVerify(ctx context.Context, args []string, stdout, stderr io.Writer) int {
@@ -72,6 +99,9 @@ func runVerify(ctx context.Context, args []string, stdout, stderr io.Writer) int
 		}
 	}
 	if options.engine == "naive" {
+		if options.present {
+			return runNaivePresentation(ctx, path, options.port.value, options.open, stdout, stderr)
+		}
 		controlErr := runNaiveVerification(ctx, path)
 		var issue *verify.DoubleIssueError
 		if !errors.As(controlErr, &issue) {
@@ -108,18 +138,84 @@ func runNaiveVerification(ctx context.Context, path string) error {
 	return controlErr
 }
 
+func runNaivePresentation(ctx context.Context, path string, port int, open bool, stdout, stderr io.Writer) int {
+	scenario, err := os.ReadFile(filepath.Clean(path))
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "read naive scenario: %v\n", err)
+		return exitRuntime
+	}
+	owned, err := openServeJournal("")
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "open naive journal: %v\n", err)
+		return exitRuntime
+	}
+	evidence, err := verify.PrepareNaiveControl(ctx, scenario, owned.file)
+	if err != nil {
+		return finishServe(nil, nil, nil, owned, fmt.Errorf("prepare naive control: %w", err), stderr, httpShutdownGracePeriod)
+	}
+	history := &api.HistoryDivergence{
+		Version:  evidence.Version,
+		Sequence: evidence.Issue.Seq,
+		Capacity: evidence.Issue.Capacity,
+		Issued:   evidence.Issue.Issued,
+	}
+	decoder, err := api.NewDecoderFromState(8, evidence.Engine.Snapshot())
+	if err != nil {
+		return finishServe(nil, nil, evidence.Engine, owned, fmt.Errorf("initialize naive evidence decoder: %w", err), stderr, httpShutdownGracePeriod)
+	}
+	handler, err := api.NewHandler(api.HandlerConfig{
+		Engine: evidence.Engine, Decoder: decoder, HistoryDivergence: history,
+	})
+	if err != nil {
+		return finishServe(nil, nil, evidence.Engine, owned, fmt.Errorf("initialize naive evidence API: %w", err), stderr, httpShutdownGracePeriod)
+	}
+	listener, err := net.Listen("tcp4", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
+	if err != nil {
+		return finishServe(handler, nil, evidence.Engine, owned, fmt.Errorf("listen on loopback: %w", err), stderr, httpShutdownGracePeriod)
+	}
+	startupURL := naivePresentationURL(listener.Addr().(*net.TCPAddr).Port)
+	server := &http.Server{Handler: serveHandler(handler, false), ReadHeaderTimeout: 5 * time.Second}
+	serveErrors := make(chan error, 1)
+	go func() { serveErrors <- server.Serve(listener) }()
+	if _, err := fmt.Fprintln(stdout, startupURL); err != nil {
+		return finishServe(handler, server, evidence.Engine, owned, fmt.Errorf("write startup URL: %w", err), stderr, httpShutdownGracePeriod, serveErrors)
+	}
+	if open {
+		if err := openBrowser(startupURL); err != nil {
+			return finishServe(handler, server, evidence.Engine, owned, fmt.Errorf("open operations console: %w", err), stderr, httpShutdownGracePeriod, serveErrors)
+		}
+	}
+	var runtimeErr error
+	select {
+	case <-ctx.Done():
+	case err := <-serveErrors:
+		if !errors.Is(err, http.ErrServerClosed) {
+			runtimeErr = err
+		}
+		serveErrors = nil
+	}
+	return finishServe(handler, server, evidence.Engine, owned, runtimeErr, stderr, httpShutdownGracePeriod, serveErrors)
+}
+
+func naivePresentationURL(port int) string {
+	return fmt.Sprintf("http://127.0.0.1:%d/?present=1&autoplay=0", port)
+}
+
 func isCanonicalScenarioPath(path string) bool {
 	return filepath.Clean(path) == filepath.Clean(verify.CanonicalScenarioPath)
 }
 
 func parseVerifyOptions(args []string, stdout, stderr io.Writer) (verifyOptions, int) {
-	options := verifyOptions{engine: "fenced"}
+	options := verifyOptions{engine: "fenced", port: singlePortValue{value: 8080}}
 	flags := flag.NewFlagSet("verify", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	flags.Var(&options.scenario, "scenario", "scenario path")
 	flags.BoolVar(&options.emitBaseline, "emit-baseline", false, "write the canonical baseline")
 	flags.BoolVar(&options.printFingerprint, "print-fingerprint", false, "print only the observed fingerprint")
 	flags.StringVar(&options.engine, "engine", options.engine, "engine implementation")
+	flags.BoolVar(&options.present, "present", false, "serve the read-only naive evidence console")
+	flags.Var(&options.port, "port", "loopback TCP port for naive presentation")
+	flags.BoolVar(&options.open, "open", false, "open the naive evidence console")
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			_, _ = io.WriteString(stdout, verifyUsage)
@@ -129,15 +225,24 @@ func parseVerifyOptions(args []string, stdout, stderr io.Writer) (verifyOptions,
 		_, _ = io.WriteString(stderr, verifyUsage)
 		return verifyOptions{}, exitUsage
 	}
-	if flags.NArg() != 0 || options.scenario.count > 1 || options.scenario.count == 1 && options.scenario.value == "" {
+	if flags.NArg() != 0 || options.scenario.count > 1 || options.scenario.count == 1 && options.scenario.value == "" ||
+		options.port.count > 1 || options.port.value < 0 || options.port.value > 65535 {
 		_, _ = io.WriteString(stderr, verifyUsage)
 		return verifyOptions{}, exitUsage
 	}
 	switch options.engine {
 	case "fenced":
+		if options.present || options.port.count != 0 || options.open {
+			_, _ = fmt.Fprintln(stderr, "--present, --port, and --open require --engine naive --present")
+			return verifyOptions{}, exitUsage
+		}
 	case "naive":
 		if options.emitBaseline || options.printFingerprint {
 			_, _ = fmt.Fprintln(stderr, "--engine naive cannot be combined with --emit-baseline or --print-fingerprint")
+			return verifyOptions{}, exitUsage
+		}
+		if !options.present && (options.port.count != 0 || options.open) {
+			_, _ = fmt.Fprintln(stderr, "--port and --open require --engine naive --present")
 			return verifyOptions{}, exitUsage
 		}
 	default:

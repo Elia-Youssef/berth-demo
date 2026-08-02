@@ -276,7 +276,7 @@ func openFencedEngine(file *os.File) (*engine.Fenced, *api.Decoder, error) {
 	return fenced, decoder, err
 }
 
-func finishServe(handler *api.Handler, server *http.Server, fenced *engine.Fenced, owned *ownedJournal, initial error, stderr io.Writer, gracePeriod time.Duration, serveChannels ...<-chan error) int {
+func finishServe(handler *api.Handler, server *http.Server, running engine.Engine, owned *ownedJournal, initial error, stderr io.Writer, gracePeriod time.Duration, serveChannels ...<-chan error) int {
 	runtimeErr := initial
 	var handlerDone chan error
 	if handler != nil {
@@ -308,8 +308,8 @@ func finishServe(handler *api.Handler, server *http.Server, fenced *engine.Fence
 			runtimeErr = fmt.Errorf("serve HTTP: %w", err)
 		}
 	}
-	if fenced != nil {
-		if err := fenced.Shutdown(context.Background()); err != nil && runtimeErr == nil {
+	if running != nil {
+		if err := running.Shutdown(context.Background()); err != nil && runtimeErr == nil {
 			runtimeErr = fmt.Errorf("shut down engine: %w", err)
 		}
 	}
