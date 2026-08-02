@@ -60,6 +60,12 @@ type CommandInput struct {
 	Note     string       `json:"note,omitempty"`
 }
 
+// JSONLInput retains one strict command input and its one-based physical line.
+type JSONLInput struct {
+	Line  int
+	Input CommandInput
+}
+
 // ProjectedSubmission binds one decoded submission to its expected domain result and published version.
 type ProjectedSubmission struct {
 	Submission engine.Submission
@@ -273,22 +279,16 @@ func (d *Decoder) DecodeBatch(inputs []CommandInput, state *core.State) ([][]Pro
 	return slices.Clip(groups), projected, nil
 }
 
-// DecodeJSONL decodes strict JSON objects while preserving one-based physical line diagnostics.
-func (d *Decoder) DecodeJSONL(reader io.Reader) ([]engine.Submission, error) {
-	if d == nil {
-		return nil, errors.New("nil decoder")
-	}
+// DecodeJSONLInputs strict-parses design inputs without mutating a Decoder.
+func DecodeJSONLInputs(reader io.Reader) ([]JSONLInput, error) {
 	if reader == nil {
 		return nil, errors.New("nil JSONL reader")
 	}
-	d.lock.Lock()
-	defer d.lock.Unlock()
 
-	state := d.snapshot()
 	scanner := bufio.NewScanner(reader)
 	scanner.Buffer(make([]byte, 64*1024), MaxJSONLLineBytes+1)
 	lineNumber := 0
-	submissions := make([]engine.Submission, 0)
+	inputs := make([]JSONLInput, 0)
 	for scanner.Scan() {
 		lineNumber++
 		line := scanner.Bytes()
@@ -302,14 +302,35 @@ func (d *Decoder) DecodeJSONL(reader io.Reader) ([]engine.Submission, error) {
 		if err != nil {
 			return nil, &DecodeError{Line: lineNumber, Err: err}
 		}
-		decoded, err := state.decode(input)
-		if err != nil {
-			return nil, &DecodeError{Line: lineNumber, Err: err}
-		}
-		submissions = append(submissions, decoded...)
+		inputs = append(inputs, JSONLInput{Line: lineNumber, Input: input})
 	}
 	if err := scanner.Err(); err != nil {
 		return nil, &DecodeError{Line: lineNumber + 1, Err: err}
+	}
+	return slices.Clip(inputs), nil
+}
+
+// DecodeJSONL decodes strict JSON objects while preserving one-based physical line diagnostics.
+func (d *Decoder) DecodeJSONL(reader io.Reader) ([]engine.Submission, error) {
+	if d == nil {
+		return nil, errors.New("nil decoder")
+	}
+	inputs, err := DecodeJSONLInputs(reader)
+	if err != nil {
+		return nil, err
+	}
+
+	d.lock.Lock()
+	defer d.lock.Unlock()
+
+	state := d.snapshot()
+	submissions := make([]engine.Submission, 0)
+	for _, source := range inputs {
+		decoded, decodeErr := state.decode(source.Input)
+		if decodeErr != nil {
+			return nil, &DecodeError{Line: source.Line, Err: decodeErr}
+		}
+		submissions = append(submissions, decoded...)
 	}
 	d.commit(state)
 	d.associated = false

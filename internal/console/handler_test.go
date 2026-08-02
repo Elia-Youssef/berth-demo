@@ -114,8 +114,16 @@ func TestEmbeddedConsolePublicContract(t *testing.T) {
 			t.Errorf("console retains unsafe runtime wording or transition %q", unsafe)
 		}
 	}
-	if !strings.Contains(string(javascript), "function findDropPair() {\n    //") || !strings.Contains(string(javascript), "exact metadata that may activate it.\n    return null;") {
-		t.Error("P6 dropped-ack discovery must remain unavailable until canonical metadata exists")
+	for _, required := range []string{
+		"allocation-ack-lost", "allocation-retry-replayed", "function findDropPair()", "function refreshDropPair()",
+		"matches.length !== 1", "firstCommand.kind !== \"allocate\"", "firstResult.accepted", "firstResult.replayed",
+		"firstCommand.session_name !== secondCommand.session_name", "firstCommand.key !== secondCommand.key",
+		"BigInt(first.submission.sequence) >= BigInt(second.submission.sequence)", "/api/v1/state?at=${encodeURIComponent(record.result.version)}",
+		"async function renderTimeline()", "await refreshDropPair();", "await renderTimeline();",
+	} {
+		if !strings.Contains(string(javascript), required) {
+			t.Errorf("P7 dropped-ack discovery is missing %q", required)
+		}
 	}
 	if !strings.Contains(string(javascript), "isFrozenMode() || historicalLoadActive || playbackActive") {
 		t.Error("frozen, historical-loading, and playback views must disable interactive controls")

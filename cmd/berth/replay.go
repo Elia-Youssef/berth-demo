@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -12,7 +13,7 @@ import (
 	"github.com/Elia-Youssef/berth-demo/internal/journal"
 )
 
-const replayUsage = "usage: berth replay --journal PATH\n"
+const replayUsage = "usage: berth replay (--journal PATH | --scenario PATH)\n"
 
 type replaySummary struct {
 	Version     string `json:"version"`
@@ -36,7 +37,7 @@ func (v *singlePathValue) Set(value string) error {
 	return nil
 }
 
-func runReplay(args []string, stdout, stderr io.Writer) int {
+func runReplay(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	flags := flag.NewFlagSet("replay", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	var journalPath singlePathValue
@@ -56,11 +57,14 @@ func runReplay(args []string, stdout, stderr io.Writer) int {
 		_, _ = io.WriteString(stderr, replayUsage)
 		return exitUsage
 	}
-	if scenarioPath.count == 1 && scenarioPath.value != "" {
-		_, _ = fmt.Fprintln(stderr, "scenario replay is a recognized feature that is unavailable in this phase")
-		return exitFeatureUnavailable
+	if journalPath.count == 1 && journalPath.value == "" || scenarioPath.count == 1 && scenarioPath.value == "" {
+		_, _ = io.WriteString(stderr, replayUsage)
+		return exitUsage
 	}
-	if journalPath.count != 1 || journalPath.value == "" {
+	if scenarioPath.count == 1 {
+		return runScenarioReplay(ctx, scenarioPath.value, stdout, stderr)
+	}
+	if journalPath.count != 1 {
 		_, _ = io.WriteString(stderr, replayUsage)
 		return exitUsage
 	}
@@ -90,6 +94,23 @@ func runReplay(args []string, stdout, stderr io.Writer) int {
 	encoder := json.NewEncoder(stdout)
 	encoder.SetEscapeHTML(false)
 	if err := encoder.Encode(summary); err != nil {
+		_, _ = fmt.Fprintf(stderr, "write replay summary: %v\n", err)
+		return exitRuntime
+	}
+	return exitOK
+}
+
+func runScenarioReplay(ctx context.Context, path string, stdout, stderr io.Writer) int {
+	execution, err := runScenario(ctx, path)
+	if err != nil {
+		_, _ = fmt.Fprintln(stderr, err)
+		return exitRuntime
+	}
+	if _, err := execution.shutdownAndMeasure(); err != nil {
+		_, _ = fmt.Fprintln(stderr, err)
+		return exitRuntime
+	}
+	if err := json.NewEncoder(stdout).Encode(execution.run.Summary); err != nil {
 		_, _ = fmt.Fprintf(stderr, "write replay summary: %v\n", err)
 		return exitRuntime
 	}

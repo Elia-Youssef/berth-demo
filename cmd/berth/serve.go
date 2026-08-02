@@ -99,7 +99,7 @@ func runServeWithGracePeriodAndOpener(ctx context.Context, args []string, stdout
 		return finishServe(apiHandler, nil, fenced, owned, err, stderr, gracePeriod)
 	}
 	selectedPort := listener.Addr().(*net.TCPAddr).Port
-	startupURL := fmt.Sprintf("http://127.0.0.1:%d/", selectedPort)
+	startupURL := consoleURL(selectedPort, options.noAutoplay)
 
 	server := &http.Server{
 		Handler:           handler,
@@ -178,11 +178,15 @@ func parseServeOptions(args []string, stdout, stderr io.Writer) (serveOptions, i
 		_, _ = fmt.Fprintf(stderr, "unknown engine %q\n", options.engine)
 		return serveOptions{}, exitUsage
 	}
-	if options.noAutoplay {
-		_, _ = fmt.Fprintln(stderr, "autoplay control is a recognized feature that is unavailable in this phase")
-		return serveOptions{}, exitFeatureUnavailable
-	}
 	return options, exitOK
+}
+
+func consoleURL(port int, noAutoplay bool) string {
+	url := fmt.Sprintf("http://127.0.0.1:%d/", port)
+	if noAutoplay {
+		return url + "?autoplay=0"
+	}
+	return url
 }
 
 func serveHandler(apiHandler *api.Handler, noUI bool) http.Handler {

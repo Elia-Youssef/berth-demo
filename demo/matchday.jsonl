@@ -1,0 +1,41 @@
+{"at":0,"kind":"pod-add","pod":"pod-0","fleet":"eu-west-1 / shooter-v3","capacity":30,"node":0,"beat":"fleet-pod-0","note":"eu-west-1 capacity comes online"}
+{"at":0,"kind":"pod-add","pod":"pod-1","fleet":"eu-west-1 / shooter-v3","capacity":30,"node":0,"beat":"fleet-pod-1"}
+{"at":0,"kind":"pod-add","pod":"pod-2","fleet":"eu-west-1 / shooter-v3","capacity":30,"node":1,"beat":"fleet-pod-2"}
+{"at":0,"kind":"pod-add","pod":"pod-3","fleet":"eu-west-1 / shooter-v3","capacity":30,"node":1,"beat":"fleet-pod-3"}
+{"at":1,"kind":"allocate","key":"00000000000000000000000000000001","session":"alpha","fleet":"eu-west-1 / shooter-v3","seats":5,"players":["alpha-1","alpha-2","alpha-3","alpha-4","alpha-5"],"deadline":8,"beat":"normal-placement"}
+{"at":1,"kind":"confirm","session":"alpha"}
+{"at":1,"kind":"release","session":"alpha"}
+{"at":2,"kind":"allocate","key":"00000000000000000000000000000002","session":"bravo","fleet":"eu-west-1 / shooter-v3","seats":5,"players":["bravo-1","bravo-2","bravo-3","bravo-4","bravo-5"],"deadline":9,"beat":"pod-id-tiebreak"}
+{"at":2,"kind":"confirm","session":"bravo"}
+{"at":3,"kind":"allocate","key":"00000000000000000000000000000003","session":"charlie","fleet":"eu-west-1 / shooter-v3","seats":5,"players":["charlie-1","charlie-2","charlie-3","charlie-4","charlie-5"],"deadline":10,"beat":"packed-placement"}
+{"at":3,"kind":"confirm","session":"charlie"}
+{"at":4,"kind":"allocate","key":"00000000000000000000000000000004","session":"delta","fleet":"eu-west-1 / shooter-v3","seats":26,"players":["delta-1","delta-2","delta-3","delta-4","delta-5","delta-6","delta-7","delta-8","delta-9","delta-10","delta-11","delta-12","delta-13","delta-14","delta-15","delta-16","delta-17","delta-18","delta-19","delta-20","delta-21","delta-22","delta-23","delta-24","delta-25","delta-26"],"deadline":11,"beat":"node-fill-placement"}
+{"at":4,"kind":"confirm","session":"delta"}
+{"at":5,"kind":"allocate","key":"00000000000000000000000000000005","session":"load-pod-2","fleet":"eu-west-1 / shooter-v3","seats":30,"players":["p2-1","p2-2","p2-3","p2-4","p2-5","p2-6","p2-7","p2-8","p2-9","p2-10","p2-11","p2-12","p2-13","p2-14","p2-15","p2-16","p2-17","p2-18","p2-19","p2-20","p2-21","p2-22","p2-23","p2-24","p2-25","p2-26","p2-27","p2-28","p2-29","p2-30"],"deadline":12}
+{"at":5,"kind":"confirm","session":"load-pod-2"}
+{"at":6,"kind":"allocate","key":"00000000000000000000000000000006","session":"load-pod-3","fleet":"eu-west-1 / shooter-v3","seats":30,"players":["p3-1","p3-2","p3-3","p3-4","p3-5","p3-6","p3-7","p3-8","p3-9","p3-10","p3-11","p3-12","p3-13","p3-14","p3-15","p3-16","p3-17","p3-18","p3-19","p3-20","p3-21","p3-22","p3-23","p3-24","p3-25","p3-26","p3-27","p3-28","p3-29","p3-30"],"deadline":12}
+{"at":6,"kind":"confirm","session":"load-pod-3"}
+{"at":13,"kind":"allocate","key":"00000000000000000000000000000007","session":"echo","fleet":"eu-west-1 / shooter-v3","seats":5,"players":["echo-1","echo-2","echo-3","echo-4","echo-5"],"deadline":18,"beat":"allocation-ack-lost","note":"allocation committed before response loss"}
+{"at":14,"kind":"allocate","key":"00000000000000000000000000000007","session":"echo","fleet":"eu-west-1 / shooter-v3","seats":5,"players":["echo-1","echo-2","echo-3","echo-4","echo-5"],"deadline":18,"beat":"allocation-retry-replayed"}
+{"at":18,"kind":"tick","beat":"reservation-expired"}
+{"at":19,"kind":"heartbeat","pod":"pod-0","epoch":1,"deadline":40,"beat":"stale-heartbeat-rejected"}
+{"at":20,"kind":"allocate","key":"00000000000000000000000000000008","session":"recovered","fleet":"eu-west-1 / shooter-v3","seats":25,"players":["recovered-1","recovered-2","recovered-3","recovered-4","recovered-5","recovered-6","recovered-7","recovered-8","recovered-9","recovered-10","recovered-11","recovered-12","recovered-13","recovered-14","recovered-15","recovered-16","recovered-17","recovered-18","recovered-19","recovered-20","recovered-21","recovered-22","recovered-23","recovered-24","recovered-25"],"deadline":50,"beat":"capacity-exhausted"}
+{"at":21,"kind":"cordon","pod":"pod-1"}
+{"at":21,"kind":"allocate","key":"00000000000000000000000000000009","session":"foxtrot","fleet":"eu-west-1 / shooter-v3","seats":5,"players":["foxtrot-1","foxtrot-2","foxtrot-3","foxtrot-4","foxtrot-5"],"deadline":50,"beat":"cordoned-placement"}
+{"at":21,"kind":"confirm","session":"foxtrot"}
+{"at":22,"kind":"release","session":"load-pod-2"}
+{"at":22,"kind":"allocate","key":"00000000000000000000000000000008","session":"recovered","fleet":"eu-west-1 / shooter-v3","seats":25,"players":["recovered-1","recovered-2","recovered-3","recovered-4","recovered-5","recovered-6","recovered-7","recovered-8","recovered-9","recovered-10","recovered-11","recovered-12","recovered-13","recovered-14","recovered-15","recovered-16","recovered-17","recovered-18","recovered-19","recovered-20","recovered-21","recovered-22","recovered-23","recovered-24","recovered-25"],"deadline":50,"beat":"rejected-key-recovers"}
+{"at":22,"kind":"confirm","session":"recovered"}
+{"at":26,"kind":"release","session":"load-pod-3"}
+{"at":28,"kind":"cordon","pod":"pod-0"}
+{"at":30,"kind":"disconnect","session":"bravo","player":"bravo-1","deadline":32}
+{"at":31,"kind":"reconnect","session":"bravo","player":"bravo-1","beat":"reconnect-within-window"}
+{"at":32,"kind":"disconnect","session":"bravo","player":"bravo-1","deadline":33}
+{"at":33,"kind":"tick"}
+{"at":34,"kind":"reconnect","session":"bravo","player":"bravo-1","beat":"reconnect-window-closed"}
+{"at":34,"kind":"release","session":"bravo"}
+{"at":35,"kind":"drain","pod":"pod-3","deadline":40,"beat":"drain-live-refused"}
+{"at":36,"kind":"drain","pod":"pod-0","deadline":40,"beat":"drain-evictable"}
+{"at":37,"kind":"allocate","key":"00000000000000000000000000000010","session":"golf","fleet":"eu-west-1 / shooter-v3","seats":2,"players":["golf-1","golf-2"],"deadline":50}
+{"at":37,"kind":"disconnect","session":"charlie","player":"charlie-1","deadline":40}
+{"at":38,"kind":"tick","beat":"final-state"}

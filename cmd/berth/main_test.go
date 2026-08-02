@@ -3,6 +3,9 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
+	"io"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -18,9 +21,9 @@ func TestRunDispatch(t *testing.T) {
 		{name: "missing command", wantCode: exitUsage, wantStderr: "usage: berth"},
 		{name: "help", args: []string{"--help"}, wantCode: exitOK, wantStdout: "demo|serve|replay|verify"},
 		{name: "unknown command", args: []string{"unknown"}, wantCode: exitUsage, wantStderr: "unknown command"},
-		{name: "demo unavailable", args: []string{"demo"}, wantCode: exitFeatureUnavailable, wantStderr: "unavailable"},
-		{name: "verify unavailable", args: []string{"verify"}, wantCode: exitFeatureUnavailable, wantStderr: "unavailable"},
-		{name: "demo remains unavailable with options", args: []string{"demo", "--unknown"}, wantCode: exitFeatureUnavailable, wantStderr: "unavailable"},
+		{name: "demo help", args: []string{"demo", "--help"}, wantCode: exitOK, wantStdout: "usage: berth demo"},
+		{name: "verify help", args: []string{"verify", "--help"}, wantCode: exitOK, wantStdout: "usage: berth verify"},
+		{name: "demo unknown option", args: []string{"demo", "--unknown"}, wantCode: exitUsage, wantStderr: "usage: berth demo"},
 		{name: "serve help", args: []string{"serve", "--help"}, wantCode: exitOK, wantStdout: "usage: berth serve"},
 		{name: "naive unavailable", args: []string{"serve", "--no-ui", "--engine", "naive"}, wantCode: exitFeatureUnavailable, wantStderr: "naive engine"},
 		{name: "unknown engine", args: []string{"serve", "--no-ui", "--engine", "other"}, wantCode: exitUsage, wantStderr: "unknown engine"},
@@ -28,9 +31,8 @@ func TestRunDispatch(t *testing.T) {
 		{name: "open conflicts", args: []string{"serve", "--no-ui", "--open"}, wantCode: exitUsage, wantStderr: "cannot be combined"},
 		{name: "serve journal repeated", args: []string{"serve", "--no-ui", "--journal", "one", "--journal", "two"}, wantCode: exitUsage, wantStderr: "--journal"},
 		{name: "serve journal explicitly empty", args: []string{"serve", "--no-ui", "--journal="}, wantCode: exitUsage, wantStderr: "--journal"},
-		{name: "autoplay unavailable", args: []string{"serve", "--no-ui", "--no-autoplay"}, wantCode: exitFeatureUnavailable, wantStderr: "autoplay"},
 		{name: "replay needs journal", args: []string{"replay"}, wantCode: exitUsage, wantStderr: "--journal"},
-		{name: "scenario replay unavailable", args: []string{"replay", "--scenario", "scenario.jsonl"}, wantCode: exitFeatureUnavailable, wantStderr: "scenario replay"},
+		{name: "scenario replay missing file", args: []string{"replay", "--scenario", "scenario.jsonl"}, wantCode: exitRuntime, wantStderr: "read scenario"},
 		{name: "replay journal repeated", args: []string{"replay", "--journal", "one", "--journal", "two"}, wantCode: exitUsage, wantStderr: "--journal"},
 		{name: "replay help", args: []string{"replay", "--help"}, wantCode: exitOK, wantStdout: "usage: berth replay"},
 	}
@@ -50,6 +52,51 @@ func TestRunDispatch(t *testing.T) {
 				t.Errorf("stderr = %q, want substring %q", stderr.String(), test.wantStderr)
 			}
 		})
+	}
+}
+
+func TestConsoleURL(t *testing.T) {
+	if got := consoleURL(8080, false); got != "http://127.0.0.1:8080/" {
+		t.Fatalf("consoleURL() = %q", got)
+	}
+	if got := consoleURL(8080, true); got != "http://127.0.0.1:8080/?autoplay=0" {
+		t.Fatalf("consoleURL(noAutoplay) = %q", got)
+	}
+}
+
+func TestServeAcceptsNoAutoplay(t *testing.T) {
+	options, code := parseServeOptions([]string{"--no-ui", "--no-autoplay"}, io.Discard, io.Discard)
+	if code != exitOK || !options.noAutoplay {
+		t.Fatalf("parseServeOptions(--no-autoplay) = %#v, %d", options, code)
+	}
+}
+
+func TestVerifyCanonicalEmissionPathCheckIsPortable(t *testing.T) {
+	withNativeSeparators := filepath.Join("demo", "matchday.jsonl")
+	if !isCanonicalScenarioPath(withNativeSeparators) {
+		t.Fatalf("canonical path was not accepted: %q", withNativeSeparators)
+	}
+	if isCanonicalScenarioPath(filepath.Join("demo", "other.jsonl")) {
+		t.Fatal("noncanonical scenario was accepted")
+	}
+}
+
+func TestScenarioReplayWritesCompactSummary(t *testing.T) {
+	var stdout bytes.Buffer
+	var stderr bytes.Buffer
+	path := filepath.Join("..", "..", "demo", "matchday.jsonl")
+	if code := runContext(context.Background(), []string{"replay", "--scenario", path}, &stdout, &stderr); code != exitOK {
+		t.Fatalf("scenario replay exit = %d, stderr=%q", code, stderr.String())
+	}
+	if !strings.HasSuffix(stdout.String(), "\n") {
+		t.Fatalf("scenario replay is not newline terminated: %q", stdout.String())
+	}
+	var summary replaySummary
+	if err := json.Unmarshal(stdout.Bytes(), &summary); err != nil {
+		t.Fatalf("decode compact summary: %v", err)
+	}
+	if summary.Version == "" || summary.Fingerprint == "" || summary.Frames == 0 {
+		t.Fatalf("scenario replay summary = %#v", summary)
 	}
 }
 

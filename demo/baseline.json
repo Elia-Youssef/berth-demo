@@ -1,0 +1,251 @@
+{
+  "schema": 1,
+  "scenario_sha256": "8faf4f26b311567fdf1088f7b2ddaabe96849b8b9079dbe56ecb81a644f23205",
+  "lines": 41,
+  "commands": 63,
+  "results": 63,
+  "rejections": [
+    {
+      "reason": "capacity-exhausted",
+      "count": "1"
+    },
+    {
+      "reason": "reconnect-window-closed",
+      "count": "1"
+    },
+    {
+      "reason": "stale-epoch",
+      "count": "1"
+    }
+  ],
+  "journal": {
+    "frames": 60,
+    "bytes": "5606"
+  },
+  "beats": [
+    {
+      "name": "fleet-pod-0",
+      "sequence": "0",
+      "version": "1",
+      "accepted": true,
+      "replayed": false
+    },
+    {
+      "name": "fleet-pod-1",
+      "sequence": "1",
+      "version": "2",
+      "accepted": true,
+      "replayed": false
+    },
+    {
+      "name": "fleet-pod-2",
+      "sequence": "2",
+      "version": "3",
+      "accepted": true,
+      "replayed": false
+    },
+    {
+      "name": "fleet-pod-3",
+      "sequence": "3",
+      "version": "4",
+      "accepted": true,
+      "replayed": false
+    },
+    {
+      "name": "normal-placement",
+      "sequence": "5",
+      "version": "6",
+      "accepted": true,
+      "replayed": false
+    },
+    {
+      "name": "pod-id-tiebreak",
+      "sequence": "9",
+      "version": "10",
+      "accepted": true,
+      "replayed": false
+    },
+    {
+      "name": "packed-placement",
+      "sequence": "12",
+      "version": "13",
+      "accepted": true,
+      "replayed": false
+    },
+    {
+      "name": "node-fill-placement",
+      "sequence": "15",
+      "version": "16",
+      "accepted": true,
+      "replayed": false
+    },
+    {
+      "name": "allocation-ack-lost",
+      "sequence": "24",
+      "version": "25",
+      "accepted": true,
+      "replayed": false
+    },
+    {
+      "name": "allocation-retry-replayed",
+      "sequence": "26",
+      "version": "27",
+      "accepted": true,
+      "replayed": true
+    },
+    {
+      "name": "reservation-expired",
+      "sequence": "27",
+      "version": "28",
+      "accepted": true,
+      "replayed": false
+    },
+    {
+      "name": "capacity-exhausted",
+      "sequence": "29",
+      "version": "29",
+      "accepted": false,
+      "replayed": false
+    },
+    {
+      "name": "cordoned-placement",
+      "sequence": "32",
+      "version": "32",
+      "accepted": true,
+      "replayed": false
+    },
+    {
+      "name": "rejected-key-recovers",
+      "sequence": "36",
+      "version": "36",
+      "accepted": true,
+      "replayed": false
+    },
+    {
+      "name": "game-server-crashed",
+      "sequence": "43",
+      "version": "43",
+      "accepted": true,
+      "replayed": false
+    },
+    {
+      "name": "stale-heartbeat-rejected",
+      "sequence": "44",
+      "version": "43",
+      "accepted": false,
+      "replayed": false
+    },
+    {
+      "name": "reconnect-within-window",
+      "sequence": "48",
+      "version": "47",
+      "accepted": true,
+      "replayed": false
+    },
+    {
+      "name": "reconnect-window-closed",
+      "sequence": "53",
+      "version": "51",
+      "accepted": false,
+      "replayed": false
+    },
+    {
+      "name": "drain-live-refused",
+      "sequence": "56",
+      "version": "54",
+      "accepted": true,
+      "replayed": false
+    },
+    {
+      "name": "drain-evictable",
+      "sequence": "58",
+      "version": "56",
+      "accepted": true,
+      "replayed": false
+    },
+    {
+      "name": "final-state",
+      "sequence": "62",
+      "version": "60",
+      "accepted": true,
+      "replayed": false
+    }
+  ],
+  "final": {
+    "version": "60",
+    "fingerprint": "0x2dcb4d7a77cbd8c9",
+    "partition": {
+      "free": 7,
+      "reserved": 2,
+      "occupied": 60,
+      "held_for_reconnect": 1,
+      "draining": 50
+    },
+    "pods": [
+      {
+        "id": 0,
+        "name": "pod-0",
+        "node": 0,
+        "epoch": 2,
+        "cordoned": true,
+        "draining": true,
+        "capacity": 30,
+        "partition": {
+          "free": 0,
+          "reserved": 0,
+          "occupied": 0,
+          "held_for_reconnect": 0,
+          "draining": 30
+        }
+      },
+      {
+        "id": 1,
+        "name": "pod-1",
+        "node": 0,
+        "epoch": 1,
+        "cordoned": true,
+        "draining": false,
+        "capacity": 30,
+        "partition": {
+          "free": 4,
+          "reserved": 0,
+          "occupied": 26,
+          "held_for_reconnect": 0,
+          "draining": 0
+        }
+      },
+      {
+        "id": 2,
+        "name": "pod-2",
+        "node": 1,
+        "epoch": 1,
+        "cordoned": false,
+        "draining": false,
+        "capacity": 30,
+        "partition": {
+          "free": 3,
+          "reserved": 2,
+          "occupied": 25,
+          "held_for_reconnect": 0,
+          "draining": 0
+        }
+      },
+      {
+        "id": 3,
+        "name": "pod-3",
+        "node": 1,
+        "epoch": 1,
+        "cordoned": false,
+        "draining": true,
+        "capacity": 30,
+        "partition": {
+          "free": 0,
+          "reserved": 0,
+          "occupied": 9,
+          "held_for_reconnect": 1,
+          "draining": 20
+        }
+      }
+    ]
+  }
+}

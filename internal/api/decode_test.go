@@ -181,6 +181,41 @@ func TestDecodeJSONLIsStrictAndReportsPhysicalLine(t *testing.T) {
 	}
 }
 
+func TestDecodeJSONLInputsPreservesPhysicalLinesWithoutDecoderState(t *testing.T) {
+	t.Parallel()
+
+	const stream = "\n{\"at\":0,\"kind\":\"pod-add\",\"pod\":\"pod-0\",\"fleet\":\"fleet-a\",\"capacity\":30}\n\n{\"at\":2,\"kind\":\"tick\",\"beat\":\"final-state\"}\n"
+	inputs, err := DecodeJSONLInputs(strings.NewReader(stream))
+	if err != nil {
+		t.Fatalf("DecodeJSONLInputs: %v", err)
+	}
+	if len(inputs) != 2 || inputs[0].Line != 2 || inputs[1].Line != 4 {
+		t.Fatalf("inputs = %#v, want physical lines 2 and 4", inputs)
+	}
+	if inputs[0].Input.Pod != "pod-0" || inputs[1].Input.Beat != "final-state" {
+		t.Fatalf("unexpected decoded inputs: %#v", inputs)
+	}
+
+	decoder := NewDecoder(7)
+	submissions, err := decoder.Decode(inputs[0].Input)
+	if err != nil {
+		t.Fatalf("Decode after input parse: %v", err)
+	}
+	if len(submissions) != 1 || submissions[0].Seq != 7 {
+		t.Fatalf("submissions = %#v, want first sequence 7", submissions)
+	}
+}
+
+func TestDecodeJSONLInputsUsesStrictSharedShape(t *testing.T) {
+	t.Parallel()
+
+	_, err := DecodeJSONLInputs(strings.NewReader("{\"at\":0,\"kind\":\"tick\",\"extra\":true}\n"))
+	var decodeErr *DecodeError
+	if !errors.As(err, &decodeErr) || decodeErr.Line != 1 {
+		t.Fatalf("error = %v, want line-1 DecodeError", err)
+	}
+}
+
 func TestDecodeJSONLRollsBackTheEntireStreamOnLaterFailure(t *testing.T) {
 	decoder := NewDecoder(7)
 	input := strings.Join([]string{
