@@ -55,6 +55,7 @@ func TestRunDispatch(t *testing.T) {
 }
 
 func TestRunRejectsInvalidDependencies(t *testing.T) {
+	//nolint:staticcheck // This test verifies runContext's documented nil-context guard.
 	if got := runContext(nil, nil, &bytes.Buffer{}, &bytes.Buffer{}); got != exitRuntime {
 		t.Fatalf("runContext(nil) = %d, want %d", got, exitRuntime)
 	}

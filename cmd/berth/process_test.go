@@ -102,7 +102,11 @@ func TestServeShutdownForceClosesStalledRequestBody(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer connection.Close()
+	defer func() {
+		if err := connection.Close(); err != nil {
+			t.Errorf("close stalled connection: %v", err)
+		}
+	}()
 	if _, err := fmt.Fprintf(connection, "POST /api/v1/commands HTTP/1.1\r\nHost: %s\r\nContent-Type: application/json\r\nContent-Length: 128\r\nExpect: 100-continue\r\n\r\n", parsed.Host); err != nil {
 		t.Fatal(err)
 	}
@@ -288,7 +292,11 @@ func TestTemporaryJournalRemovedAfterListenerStartupFailure(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer listener.Close()
+	defer func() {
+		if err := listener.Close(); err != nil {
+			t.Errorf("close collision listener: %v", err)
+		}
+	}()
 	port := listener.Addr().(*net.TCPAddr).Port
 	var stdout bytes.Buffer
 	var stderr bytes.Buffer

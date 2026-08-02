@@ -30,10 +30,6 @@ func main() {
 	os.Exit(runContext(ctx, os.Args[1:], os.Stdout, os.Stderr))
 }
 
-func run(args []string, stdout, stderr io.Writer) int {
-	return runContext(context.Background(), args, stdout, stderr)
-}
-
 func runContext(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if ctx == nil || stdout == nil || stderr == nil {
 		return exitRuntime
