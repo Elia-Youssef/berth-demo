@@ -74,6 +74,22 @@ type Config struct {
 	TerminationTimeout time.Duration
 }
 
+// NaiveWindow identifies the two adjacent transport sequences that deliberately
+// evaluate from one immutable head before either result is published.
+type NaiveWindow struct {
+	First  uint64
+	Second uint64
+}
+
+// NaiveConfig configures the deliberately unsafe fresh-journal engine used by
+// the proof-layer negative control.
+type NaiveConfig struct {
+	Journal       JournalStore
+	Origin        core.Instant
+	FirstSequence uint64
+	Window        NaiveWindow
+}
+
 // OperationalError is the latest observed termination failure for one pod.
 type OperationalError struct {
 	Seq      uint64

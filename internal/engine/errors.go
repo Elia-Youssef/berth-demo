@@ -57,6 +57,23 @@ type JournalError struct {
 	Cause error
 }
 
+// LostUpdateError identifies a stale candidate that was published over an
+// already-published state of the same or later version.
+type LostUpdateError struct {
+	Seq              uint64
+	SnapshotVersion  uint64
+	HeadVersion      uint64
+	CandidateVersion uint64
+}
+
+// Error implements error.
+func (e *LostUpdateError) Error() string {
+	if e == nil {
+		return "<nil>"
+	}
+	return fmt.Sprintf("lost update at sequence %d: snapshot version %d, head version %d, candidate version %d", e.Seq, e.SnapshotVersion, e.HeadVersion, e.CandidateVersion)
+}
+
 // Error implements error.
 func (e *JournalError) Error() string {
 	if e == nil {

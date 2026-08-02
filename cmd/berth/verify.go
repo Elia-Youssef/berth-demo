@@ -12,7 +12,7 @@ import (
 	"github.com/Elia-Youssef/berth-demo/internal/verify"
 )
 
-const verifyUsage = "usage: berth verify [--scenario PATH] [--emit-baseline] [--print-fingerprint] [--engine fenced]\n"
+const verifyUsage = "usage: berth verify [--scenario PATH] [--emit-baseline] [--print-fingerprint] [--engine fenced|naive]\n"
 
 type verifyOptions struct {
 	scenario         singlePathValue
@@ -71,12 +71,41 @@ func runVerify(ctx context.Context, args []string, stdout, stderr io.Writer) int
 			return exitRuntime
 		}
 	}
+	if options.engine == "naive" {
+		controlErr := runNaiveVerification(ctx, path)
+		var issue *verify.DoubleIssueError
+		if !errors.As(controlErr, &issue) {
+			if controlErr == nil {
+				controlErr = errors.New("naive negative control unexpectedly succeeded")
+			}
+			_, _ = fmt.Fprintf(stderr, "verify naive control: %v\n", controlErr)
+			return exitRuntime
+		}
+		_, _ = fmt.Fprintln(stderr, issue)
+		return exitRuntime
+	}
 	if options.printFingerprint {
 		_, _ = fmt.Fprintln(stdout, manifest.Final.Fingerprint)
 		return exitOK
 	}
 	_, _ = fmt.Fprintf(stdout, "verified %s\n", manifest.Final.Fingerprint)
 	return exitOK
+}
+
+func runNaiveVerification(ctx context.Context, path string) error {
+	scenario, err := os.ReadFile(filepath.Clean(path))
+	if err != nil {
+		return fmt.Errorf("read naive scenario: %w", err)
+	}
+	owned, err := openServeJournal("")
+	if err != nil {
+		return fmt.Errorf("open naive journal: %w", err)
+	}
+	controlErr := verify.RunNaiveControl(ctx, scenario, owned.file)
+	if releaseErr := owned.release(); releaseErr != nil {
+		return errors.Join(controlErr, fmt.Errorf("release naive journal: %w", releaseErr))
+	}
+	return controlErr
 }
 
 func isCanonicalScenarioPath(path string) bool {
@@ -107,8 +136,10 @@ func parseVerifyOptions(args []string, stdout, stderr io.Writer) (verifyOptions,
 	switch options.engine {
 	case "fenced":
 	case "naive":
-		_, _ = fmt.Fprintln(stderr, "the naive engine is a recognized feature that is unavailable in this phase")
-		return verifyOptions{}, exitFeatureUnavailable
+		if options.emitBaseline || options.printFingerprint {
+			_, _ = fmt.Fprintln(stderr, "--engine naive cannot be combined with --emit-baseline or --print-fingerprint")
+			return verifyOptions{}, exitUsage
+		}
 	default:
 		_, _ = fmt.Fprintf(stderr, "unknown engine %q\n", options.engine)
 		return verifyOptions{}, exitUsage

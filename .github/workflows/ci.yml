@@ -43,7 +43,7 @@ jobs:
         run: go test ./... -count=1
 
   determinism:
-    name: Determinism scaffold
+    name: Determinism repeat
     runs-on: ubuntu-latest
     steps:
       - name: Check out source
@@ -57,7 +57,7 @@ jobs:
         run: go test ./... -count=2 -shuffle=on
 
   contention:
-    name: Contention scaffold
+    name: Contention proof
     runs-on: ubuntu-latest
     steps:
       - name: Check out source
@@ -67,13 +67,29 @@ jobs:
         with:
           go-version: stable
           cache: false
-      - name: Run fenced engine race gate
-        run: go test ./internal/engine -race -count=1 -shuffle=on
+      - name: Run contention proof under race detection
+        run: go test ./internal/engine -race -run='^TestContention(Naive)?$' -count=1 -timeout=15m
+      - name: Run naive engine negative-control tests
+        run: go test ./internal/engine -run=^TestNaive -count=1
+      - name: Compare core against the reference ledger
+        run: go test ./internal/core -run=^TestLedgerAgainstReferenceModel$ -count=1 -args --rapid.checks=10000
+      - name: Enforce core architecture rules
+        run: go test ./internal/lint -count=1
+      - name: Require the pinned naive verification failure
+        shell: bash
+        run: |
+          set +e
+          output="$(go run ./cmd/berth verify --engine naive --scenario demo/matchday.jsonl 2>&1)"
+          status=$?
+          set -e
+          printf '%s\n' "$output"
+          test "$status" -eq 1
+          case "$output" in
+            *"double issue at sequence 6"*) ;;
+            *) exit 1 ;;
+          esac
       - name: Run full repository race gate
         run: go test ./... -race -count=1 -shuffle=on -timeout=10m
-      - name: Record harness status
-        shell: bash
-        run: echo "The shuffled-front-end contention proof will replace this package-wide race run when the negative-control engine is available." >> "$GITHUB_STEP_SUMMARY"
 
   allocation-gate:
     name: Immutable snapshot allocation gate
