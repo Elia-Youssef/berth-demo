@@ -18,10 +18,10 @@ const (
 const usage = `usage: berth <demo|serve|replay|verify> [options]
 
 commands:
-  demo     run the canonical demonstration (available in a later phase)
+  demo     run and serve the canonical demonstration
   serve    serve the fenced HTTP API and operations console on loopback
   replay   verify and replay a journal offline
-  verify   reproduce the canonical baseline (available in a later phase)
+  verify   reproduce the canonical baseline
 `
 
 func main() {
@@ -51,21 +51,14 @@ func runContext(ctx context.Context, args []string, stdout, stderr io.Writer) in
 	case "serve":
 		return runServe(ctx, args[1:], stdout, stderr)
 	case "replay":
-		return runReplay(args[1:], stdout, stderr)
-	case "demo", "verify":
-		return runUnavailable(args[0], args[1:], stdout, stderr)
+		return runReplay(ctx, args[1:], stdout, stderr)
+	case "demo":
+		return runDemo(ctx, args[1:], stdout, stderr)
+	case "verify":
+		return runVerify(ctx, args[1:], stdout, stderr)
 	default:
 		_, _ = fmt.Fprintf(stderr, "unknown command %q\n", args[0])
 		_, _ = io.WriteString(stderr, usage)
 		return exitUsage
 	}
-}
-
-func runUnavailable(command string, args []string, stdout, stderr io.Writer) int {
-	if len(args) == 1 && (args[0] == "-h" || args[0] == "--help") {
-		_, _ = fmt.Fprintf(stdout, "usage: berth %s [options]\n", command)
-		return exitOK
-	}
-	_, _ = fmt.Fprintf(stderr, "berth %s is a recognized feature that is unavailable in this phase\n", command)
-	return exitFeatureUnavailable
 }

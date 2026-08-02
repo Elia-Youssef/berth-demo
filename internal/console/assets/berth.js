@@ -17,6 +17,7 @@
   let records = [];
   let source;
   let dropPair;
+  let dropPairGeneration = 0;
   let selectedSession;
   let waterfallGeneration = 0;
   let viewingHistorical = false;
@@ -153,9 +154,39 @@
   }
 
   function findDropPair() {
-    // The generic historical playback machinery is ready, but only the
-    // canonical incident owns the exact metadata that may activate it.
-    return null;
+    const selectors = ["allocation-ack-lost", "allocation-retry-replayed"];
+    const selected = selectors.map((beat) => records.filter((record) => record && record.metadata && record.metadata.beat === beat));
+    if (selected.some((matches) => matches.length !== 1)) return null;
+    const first = selected[0][0];
+    const second = selected[1][0];
+    const firstCommand = first.submission && first.submission.command;
+    const secondCommand = second.submission && second.submission.command;
+    const firstResult = first.result;
+    const secondResult = second.result;
+    if (!firstCommand || !secondCommand || !firstResult || !secondResult) return null;
+    if (firstCommand.kind !== "allocate" || secondCommand.kind !== "allocate") return null;
+    if (!firstResult.accepted || firstResult.replayed || !secondResult.accepted || !secondResult.replayed) return null;
+    if (!firstCommand.session_name || firstCommand.session_name !== secondCommand.session_name) return null;
+    if (!firstCommand.key || firstCommand.key !== secondCommand.key) return null;
+    if (!/^[0-9]+$/.test(first.submission.sequence) || !/^[0-9]+$/.test(second.submission.sequence) || BigInt(first.submission.sequence) >= BigInt(second.submission.sequence)) return null;
+    if (!/^[0-9]+$/.test(firstResult.version) || !/^[0-9]+$/.test(secondResult.version)) return null;
+    return [first, second];
+  }
+
+  async function refreshDropPair() {
+    const pair = findDropPair();
+    const generation = ++dropPairGeneration;
+    dropPair = undefined;
+    updateControls();
+    if (!pair || isFrozenMode() || historicalLoadActive || playbackActive) return;
+    try {
+      const snapshots = await Promise.all(pair.map((record) => api(`/api/v1/state?at=${encodeURIComponent(record.result.version)}`)));
+      if (generation !== dropPairGeneration) return;
+      if (snapshots.every((state, index) => state && state.version === pair[index].result.version)) dropPair = pair;
+    } catch (_) {
+      // The selector stays disabled until both immutable snapshots can be read.
+    }
+    if (generation === dropPairGeneration) updateControls();
   }
 
   async function selectTimelineRecord(record) {
@@ -171,7 +202,7 @@
     return state;
   }
 
-  function renderTimeline() {
+  async function renderTimeline() {
     ui.timeline.replaceChildren();
     ui.diffA.replaceChildren(create("option", "Choose a frame"));
     ui.diffB.replaceChildren(create("option", "Choose a frame"));
@@ -190,7 +221,7 @@
         }
       }
     }
-    dropPair = findDropPair();
+    await refreshDropPair();
     if (!selectedSession) {
       const allocation = records.find((record) => record.submission.command.kind === "allocate" && record.submission.command.session_name);
       if (allocation) {
@@ -283,7 +314,7 @@
         const view = await api("/api/v1/journal");
         if (readOnly || canRefreshLiveJournal()) {
           records = view.records || [];
-          renderTimeline();
+          await renderTimeline();
         }
         return view;
       } finally {
