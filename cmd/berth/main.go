@@ -19,7 +19,7 @@ const usage = `usage: berth <demo|serve|replay|verify> [options]
 
 commands:
   demo     run the canonical demonstration (available in a later phase)
-  serve    serve the fenced HTTP API on loopback
+  serve    serve the fenced HTTP API and operations console on loopback
   replay   verify and replay a journal offline
   verify   reproduce the canonical baseline (available in a later phase)
 `

@@ -12,16 +12,18 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/Elia-Youssef/berth-demo/internal/api"
+	"github.com/Elia-Youssef/berth-demo/internal/console"
 	"github.com/Elia-Youssef/berth-demo/internal/core"
 	"github.com/Elia-Youssef/berth-demo/internal/engine"
 	"github.com/Elia-Youssef/berth-demo/internal/journal"
 )
 
 const (
-	serveUsage              = "usage: berth serve [--port PORT] [--journal PATH] [--engine fenced] [--open] [--no-autoplay] --no-ui\n"
+	serveUsage              = "usage: berth serve [--port PORT] [--journal PATH] [--engine fenced] [--open] [--no-autoplay] [--no-ui]\n"
 	httpShutdownGracePeriod = 5 * time.Second
 )
 
@@ -53,10 +55,14 @@ func (acknowledgingTerminator) Terminate(ctx context.Context, _ core.Evictable) 
 }
 
 func runServe(ctx context.Context, args []string, stdout, stderr io.Writer) int {
-	return runServeWithGracePeriod(ctx, args, stdout, stderr, httpShutdownGracePeriod)
+	return runServeWithGracePeriodAndOpener(ctx, args, stdout, stderr, httpShutdownGracePeriod, openBrowser)
 }
 
 func runServeWithGracePeriod(ctx context.Context, args []string, stdout, stderr io.Writer, gracePeriod time.Duration) int {
+	return runServeWithGracePeriodAndOpener(ctx, args, stdout, stderr, gracePeriod, openBrowser)
+}
+
+func runServeWithGracePeriodAndOpener(ctx context.Context, args []string, stdout, stderr io.Writer, gracePeriod time.Duration, opener browserOpener) int {
 	options, code := parseServeOptions(args, stdout, stderr)
 	if code != exitOK || options.help {
 		return code
@@ -80,23 +86,20 @@ func runServeWithGracePeriod(ctx context.Context, args []string, stdout, stderr 
 		return exitRuntime
 	}
 
-	handler, err := api.NewHandler(api.HandlerConfig{Engine: fenced, Decoder: decoder})
+	apiHandler, err := api.NewHandler(api.HandlerConfig{Engine: fenced, Decoder: decoder})
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "initialize HTTP API: %v\n", err)
 		return finishServe(nil, nil, fenced, owned, err, stderr, gracePeriod)
 	}
+	handler := serveHandler(apiHandler, options.noUI)
 
 	listener, err := net.Listen("tcp4", net.JoinHostPort("127.0.0.1", strconv.Itoa(options.port)))
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "listen on loopback: %v\n", err)
-		return finishServe(handler, nil, fenced, owned, err, stderr, gracePeriod)
+		return finishServe(apiHandler, nil, fenced, owned, err, stderr, gracePeriod)
 	}
 	selectedPort := listener.Addr().(*net.TCPAddr).Port
-	if _, err := fmt.Fprintf(stdout, "http://127.0.0.1:%d/\n", selectedPort); err != nil {
-		_, _ = fmt.Fprintf(stderr, "write startup URL: %v\n", err)
-		_ = listener.Close()
-		return finishServe(handler, nil, fenced, owned, err, stderr, gracePeriod)
-	}
+	startupURL := fmt.Sprintf("http://127.0.0.1:%d/", selectedPort)
 
 	server := &http.Server{
 		Handler:           handler,
@@ -106,6 +109,16 @@ func runServeWithGracePeriod(ctx context.Context, args []string, stdout, stderr 
 	go func() {
 		serveErrors <- server.Serve(listener)
 	}()
+	if _, err := fmt.Fprintln(stdout, startupURL); err != nil {
+		_, _ = fmt.Fprintf(stderr, "write startup URL: %v\n", err)
+		return finishServe(apiHandler, server, fenced, owned, err, stderr, gracePeriod, serveErrors)
+	}
+	if options.open {
+		if err := opener(startupURL); err != nil {
+			err = fmt.Errorf("open operations console: %w", err)
+			return finishServe(apiHandler, server, fenced, owned, err, stderr, gracePeriod, serveErrors)
+		}
+	}
 
 	var runtimeErr error
 	select {
@@ -117,7 +130,7 @@ func runServeWithGracePeriod(ctx context.Context, args []string, stdout, stderr 
 		serveErrors = nil
 	}
 
-	return finishServe(handler, server, fenced, owned, runtimeErr, stderr, gracePeriod, serveErrors)
+	return finishServe(apiHandler, server, fenced, owned, runtimeErr, stderr, gracePeriod, serveErrors)
 }
 
 func parseServeOptions(args []string, stdout, stderr io.Writer) (serveOptions, int) {
@@ -169,11 +182,25 @@ func parseServeOptions(args []string, stdout, stderr io.Writer) (serveOptions, i
 		_, _ = fmt.Fprintln(stderr, "autoplay control is a recognized feature that is unavailable in this phase")
 		return serveOptions{}, exitFeatureUnavailable
 	}
-	if options.open || !options.noUI {
-		_, _ = fmt.Fprintln(stderr, "the operations console is a recognized feature that is unavailable in this phase; use --no-ui")
-		return serveOptions{}, exitFeatureUnavailable
-	}
 	return options, exitOK
+}
+
+func serveHandler(apiHandler *api.Handler, noUI bool) http.Handler {
+	if noUI {
+		return apiHandler
+	}
+	consoleHandler := console.NewHandler()
+	return http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		if strings.HasPrefix(request.URL.Path, "/api") || strings.HasPrefix(request.URL.Path, "/healthz") {
+			apiHandler.ServeHTTP(writer, request)
+			return
+		}
+		if request.URL.Path == "/" || strings.HasPrefix(request.URL.Path, "/assets/") {
+			consoleHandler.ServeHTTP(writer, request)
+			return
+		}
+		apiHandler.ServeHTTP(writer, request)
+	})
 }
 
 func openServeJournal(path string) (*ownedJournal, error) {
