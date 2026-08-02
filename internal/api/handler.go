@@ -29,15 +29,17 @@ var ErrInvalidHandlerConfig = errors.New("invalid handler config")
 
 // HandlerConfig supplies the command engine and its aligned ingress decoder.
 type HandlerConfig struct {
-	Engine  engine.Engine
-	Decoder *Decoder
+	Engine            engine.Engine
+	Decoder           *Decoder
+	HistoryDivergence *HistoryDivergence
 }
 
 // Handler exposes the fixed HTTP surface and owns HTTP admission and SSE subscriptions.
 type Handler struct {
-	engine  engine.Engine
-	decoder *Decoder
-	ingress sync.Mutex
+	engine            engine.Engine
+	decoder           *Decoder
+	historyDivergence *HistoryDivergence
+	ingress           sync.Mutex
 
 	lock        sync.Mutex
 	closing     bool
@@ -60,15 +62,41 @@ func NewHandler(config HandlerConfig) (*Handler, error) {
 	if nilValue(config.Engine) || config.Decoder == nil {
 		return nil, ErrInvalidHandlerConfig
 	}
+	divergence, err := validateHistoryDivergence(config.Engine, config.HistoryDivergence)
+	if err != nil {
+		return nil, err
+	}
 	streamCtx, cancel := context.WithCancel(context.Background())
 	return &Handler{
-		engine:      config.Engine,
-		decoder:     config.Decoder,
-		done:        make(chan struct{}),
-		streamCtx:   streamCtx,
-		cancel:      cancel,
-		subscribers: make(map[uint64]*stateSubscriber),
+		engine:            config.Engine,
+		decoder:           config.Decoder,
+		historyDivergence: divergence,
+		done:              make(chan struct{}),
+		streamCtx:         streamCtx,
+		cancel:            cancel,
+		subscribers:       make(map[uint64]*stateSubscriber),
 	}, nil
+}
+
+func validateHistoryDivergence(running engine.Engine, divergence *HistoryDivergence) (*HistoryDivergence, error) {
+	if divergence == nil {
+		return nil, nil
+	}
+	if divergence.Issued <= uint32(divergence.Capacity) {
+		return nil, ErrInvalidHandlerConfig
+	}
+	if _, found := running.SnapshotAt(divergence.Version); !found {
+		return nil, ErrInvalidHandlerConfig
+	}
+	copy := *divergence
+	return &copy, nil
+}
+
+func (h *Handler) makeStateEnvelope(state *core.State) (stateEnvelope, error) {
+	if h == nil {
+		return stateEnvelope{}, ErrInvalidHandlerConfig
+	}
+	return makeStateEnvelopeWithHistoryDivergence(state, h.historyDivergence)
 }
 
 func nilValue(value any) bool {
@@ -213,6 +241,10 @@ type commandResponseWire struct {
 
 func (h *Handler) handleCommands(writer http.ResponseWriter, request *http.Request) {
 	if !requireNoQuery(writer, request) || !requireJSONMediaType(writer, request) {
+		return
+	}
+	if h.historyDivergence != nil {
+		writeEngineProblem(writer, request, engine.ErrClosed)
 		return
 	}
 	inputs, err := decodeCommandBody(writer, request)
@@ -397,7 +429,7 @@ func (h *Handler) handleState(writer http.ResponseWriter, request *http.Request)
 			return
 		}
 	}
-	envelope, err := makeStateEnvelope(state)
+	envelope, err := h.makeStateEnvelope(state)
 	if err != nil {
 		writeProblem(writer, request, http.StatusInternalServerError, "invalid-state", "Internal error", err.Error())
 		return
@@ -431,7 +463,7 @@ func (h *Handler) handleStream(writer http.ResponseWriter, request *http.Request
 		case <-request.Context().Done():
 			return
 		case snapshot := <-slot:
-			envelope, err := makeStateEnvelope(snapshot)
+			envelope, err := h.makeStateEnvelope(snapshot)
 			if err != nil {
 				return
 			}

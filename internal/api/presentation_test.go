@@ -70,6 +70,44 @@ func TestEmptyStatePresentationIsExplicit(t *testing.T) {
 	}
 }
 
+func TestStatePresentationUsesHistoryDivergenceAfterItsRetainedVersion(t *testing.T) {
+	state := &core.State{}
+	state = applyPresentationCommand(t, state, core.PodAdd{
+		Pod: 0, PodName: "pod-0", Fleet: 0, FleetName: "fleet-0", Capacity: 4,
+	})
+	before := state
+	state = applyPresentationCommand(t, state, core.Allocate{
+		Key:         core.IdempotencyKey{1},
+		Session:     0,
+		SessionName: "party-0",
+		Fleet:       0,
+		Seats:       2,
+		Players:     []core.PlayerID{0, 1},
+		PlayerNames: []string{"player-0", "player-1"},
+		Deadline:    10,
+	})
+	divergence := &HistoryDivergence{Version: state.Version(), Sequence: 6, Capacity: 4, Issued: 5}
+
+	ordinary, err := makeStateEnvelopeWithHistoryDivergence(before, divergence)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ordinary.Presentation.ReconciliationLine != "RECONCILED" {
+		t.Fatalf("ordinary reconciliation = %q", ordinary.Presentation.ReconciliationLine)
+	}
+
+	evidence, err := makeStateEnvelopeWithHistoryDivergence(state, divergence)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := evidence.Presentation.CapacityLine, "4 = 2 FREE + 2 RSV + 0 OCC + 0 HELD + 0 DRAIN | BALANCED"; got != want {
+		t.Fatalf("capacity line = %q, want %q", got, want)
+	}
+	if got, want := evidence.Presentation.ReconciliationLine, "DIVERGED at seq 6 — 5 seats issued against capacity 4"; got != want {
+		t.Fatalf("reconciliation line = %q, want %q", got, want)
+	}
+}
+
 func applyPresentationCommand(t *testing.T, state *core.State, command core.Command) *core.State {
 	t.Helper()
 	next, _, _, err := state.Apply(command)

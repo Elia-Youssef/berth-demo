@@ -58,6 +58,70 @@ func newHandlerFixture(t *testing.T) (*Handler, *engine.Fenced) {
 	return handler, fenced
 }
 
+func TestHandlerValidatesAndCopiesHistoryDivergence(t *testing.T) {
+	_, fenced := newHandlerFixture(t)
+	for _, divergence := range []*HistoryDivergence{
+		{Version: 1, Sequence: 6, Capacity: 4, Issued: 5},
+		{Version: 0, Sequence: 6, Capacity: 4, Issued: 4},
+	} {
+		if handler, err := NewHandler(HandlerConfig{Engine: fenced, Decoder: NewDecoder(0), HistoryDivergence: divergence}); handler != nil || !errors.Is(err, ErrInvalidHandlerConfig) {
+			t.Fatalf("NewHandler(%#v) = (%v, %v), want ErrInvalidHandlerConfig", divergence, handler, err)
+		}
+	}
+
+	divergence := &HistoryDivergence{Version: 0, Sequence: 6, Capacity: 4, Issued: 5}
+	decoder := NewDecoder(0)
+	handler, err := NewHandler(HandlerConfig{Engine: fenced, Decoder: decoder, HistoryDivergence: divergence})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if shutdownErr := handler.Shutdown(context.Background()); shutdownErr != nil {
+			t.Errorf("shutdown history handler: %v", shutdownErr)
+		}
+	})
+	divergence.Issued = 99
+	response := performRequest(handler, http.MethodGet, "/api/v1/state", "", "")
+	var state stateEnvelope
+	if response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), &state) != nil {
+		t.Fatalf("history state response = %d %s", response.Code, response.Body.String())
+	}
+	if got, want := state.Presentation.ReconciliationLine, "DIVERGED at seq 6 — 5 seats issued against capacity 4"; got != want {
+		t.Fatalf("reconciliation line = %q, want %q", got, want)
+	}
+	command := performRequest(handler, http.MethodPost, "/api/v1/commands", `[{"at":0,"kind":"pod-add","pod":"extra","fleet":"extra","capacity":1,"node":1}]`, "application/json")
+	var problem problemWire
+	if command.Code != http.StatusServiceUnavailable || json.Unmarshal(command.Body.Bytes(), &problem) != nil || problem.Code != "engine-unavailable" {
+		t.Fatalf("history command response = %d %s", command.Code, command.Body.String())
+	}
+	if decoder.nextSequence != 0 || len(decoder.pods) != 0 || len(decoder.fleets) != 0 {
+		t.Fatalf("history command advanced decoder: %#v", decoder)
+	}
+	reads := performRequest(handler, http.MethodGet, "/api/v1/state", "", "")
+	if reads.Code != http.StatusOK {
+		t.Fatalf("history read after command = %d %s", reads.Code, reads.Body.String())
+	}
+}
+
+func TestDefaultClosedEngineSubmissionClosesHandlerAdmission(t *testing.T) {
+	handler, fenced := newHandlerFixture(t)
+	if err := fenced.Shutdown(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	command := performRequest(handler, http.MethodPost, "/api/v1/commands", `[{"at":0,"kind":"pod-add","pod":"pod-0","fleet":"fleet-0","capacity":1,"node":0}]`, "application/json")
+	var problem problemWire
+	if command.Code != http.StatusServiceUnavailable || json.Unmarshal(command.Body.Bytes(), &problem) != nil || problem.Code != "engine-unavailable" {
+		t.Fatalf("closed engine command response = %d %s", command.Code, command.Body.String())
+	}
+	reads := performRequest(handler, http.MethodGet, "/api/v1/state", "", "")
+	if reads.Code != http.StatusServiceUnavailable {
+		t.Fatalf("default read after closed-engine submission = %d %s", reads.Code, reads.Body.String())
+	}
+	if err := json.Unmarshal(reads.Body.Bytes(), &problem); err != nil || problem.Code != "handler-closed" {
+		t.Fatalf("closed handler problem = %s, %v", reads.Body.String(), err)
+	}
+}
+
 func performRequest(handler http.Handler, method, target, body, contentType string) *httptest.ResponseRecorder {
 	request := httptest.NewRequest(method, target, strings.NewReader(body))
 	if contentType != "" {

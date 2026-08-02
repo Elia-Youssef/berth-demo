@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/Elia-Youssef/berth-demo/internal/core"
+	"github.com/Elia-Youssef/berth-demo/internal/engine"
 )
 
 func TestRunNaiveControlReportsPinnedDoubleIssue(t *testing.T) {
@@ -33,6 +34,35 @@ func TestRunNaiveControlReportsPinnedDoubleIssue(t *testing.T) {
 	}
 	if store.reads == 0 {
 		t.Fatal("naive control did not read the journal for replay verification")
+	}
+}
+
+func TestPrepareNaiveControlRetainsClosedEvidence(t *testing.T) {
+	scenario, err := os.ReadFile(filepath.Join("..", "..", CanonicalScenarioPath))
+	if err != nil {
+		t.Fatal(err)
+	}
+	file, err := os.OpenFile(filepath.Join(t.TempDir(), "naive.journal"), os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkClose(t, file)
+
+	evidence, err := PrepareNaiveControl(context.Background(), scenario, file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if evidence.Engine == nil || evidence.Issue == nil || evidence.Version != 6 {
+		t.Fatalf("evidence = %#v", evidence)
+	}
+	if evidence.Issue.Seq != naiveSecondWindowSequence || evidence.Issue.Capacity != 30 || evidence.Issue.Issued != 32 {
+		t.Fatalf("issue = %#v", evidence.Issue)
+	}
+	if _, found := evidence.Engine.SnapshotAt(evidence.Version); !found {
+		t.Fatalf("divergent version %d is not retained", evidence.Version)
+	}
+	if _, err := evidence.Engine.Submit(context.Background(), []engine.Submission{{Seq: 8, Cmd: core.Tick{Now: 1}}}); !errors.Is(err, engine.ErrClosed) {
+		t.Fatalf("closed evidence Submit = %v, want ErrClosed", err)
 	}
 }
 
