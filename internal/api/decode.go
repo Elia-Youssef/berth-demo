@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"reflect"
 	"slices"
 	"sync"
 
@@ -32,6 +33,12 @@ var (
 	ErrSequenceOverflow = errors.New("submission sequence overflow")
 	// ErrIDOverflow reports that a first-appearance registry exhausted uint32 identifiers.
 	ErrIDOverflow = errors.New("identifier registry overflow")
+	// ErrInvalidRecoveredState reports that durable names cannot seed a decoder safely.
+	ErrInvalidRecoveredState = errors.New("invalid recovered state")
+	// ErrDecoderStateMismatch reports a decoder and engine head that do not describe the same ingress state.
+	ErrDecoderStateMismatch = errors.New("decoder state does not match engine head")
+	// ErrProjectionMismatch reports an impossible disagreement while privately projecting decoded work.
+	ErrProjectionMismatch = errors.New("command projection mismatch")
 )
 
 // CommandInput is the shared wire representation used by JSONL and later HTTP command decoding.
@@ -51,6 +58,13 @@ type CommandInput struct {
 	Deadline core.Instant `json:"deadline,omitempty"`
 	Beat     string       `json:"beat,omitempty"`
 	Note     string       `json:"note,omitempty"`
+}
+
+// ProjectedSubmission binds one decoded submission to its expected domain result and published version.
+type ProjectedSubmission struct {
+	Submission engine.Submission
+	Result     engine.Result
+	Version    uint64
 }
 
 // DecodeError identifies the one-based physical JSONL line that failed.
@@ -85,17 +99,97 @@ type Decoder struct {
 	now               core.Instant
 	nextSequence      uint64
 	sequenceExhausted bool
+	associated        bool
+	headVersion       uint64
+	headFingerprint   uint64
 }
 
 // NewDecoder returns an empty decoder whose first emitted submission uses firstSequence.
 func NewDecoder(firstSequence uint64) *Decoder {
+	empty := &core.State{}
 	return &Decoder{
-		pods:         make(map[string]core.PodID),
-		fleets:       make(map[string]core.FleetID),
-		sessions:     make(map[string]core.SessionID),
-		players:      make(map[string]core.PlayerID),
-		nextSequence: firstSequence,
+		pods:            make(map[string]core.PodID),
+		fleets:          make(map[string]core.FleetID),
+		sessions:        make(map[string]core.SessionID),
+		players:         make(map[string]core.PlayerID),
+		nextSequence:    firstSequence,
+		associated:      true,
+		headVersion:     empty.Version(),
+		headFingerprint: empty.Fingerprint(),
 	}
+}
+
+// NewDecoderFromState restores durable first-appearance registries and logical time from state.
+func NewDecoderFromState(firstSequence uint64, state *core.State) (*Decoder, error) {
+	if state == nil {
+		return nil, fmt.Errorf("%w: nil state", ErrInvalidRecoveredState)
+	}
+	decoder := NewDecoder(firstSequence)
+	decoder.now = state.Now()
+	decoder.headVersion = state.Version()
+	decoder.headFingerprint = state.Fingerprint()
+
+	fleets := state.Fleets()
+	for index, fleet := range fleets {
+		if uint64(uint32(fleet.ID)) != uint64(index) || fleet.Name == "" {
+			return nil, fmt.Errorf("%w: fleet %d", ErrInvalidRecoveredState, index)
+		}
+		if err := restoreName(decoder.fleets, fleet.Name, fleet.ID); err != nil {
+			return nil, fmt.Errorf("%w: fleet %d: %v", ErrInvalidRecoveredState, index, err)
+		}
+	}
+
+	pods := state.Pods()
+	for index, pod := range pods {
+		if uint64(uint32(pod.ID)) != uint64(index) {
+			return nil, fmt.Errorf("%w: pod %d", ErrInvalidRecoveredState, index)
+		}
+		name, ok := state.PodName(pod.ID)
+		if !ok || name == "" {
+			return nil, fmt.Errorf("%w: pod %d has no name", ErrInvalidRecoveredState, index)
+		}
+		if err := restoreName(decoder.pods, name, pod.ID); err != nil {
+			return nil, fmt.Errorf("%w: pod %d: %v", ErrInvalidRecoveredState, index, err)
+		}
+	}
+
+	if err := restoreDenseNames(state.SessionName, decoder.sessions); err != nil {
+		return nil, fmt.Errorf("%w: sessions: %v", ErrInvalidRecoveredState, err)
+	}
+	if err := restoreDenseNames(state.PlayerName, decoder.players); err != nil {
+		return nil, fmt.Errorf("%w: players: %v", ErrInvalidRecoveredState, err)
+	}
+	return decoder, nil
+}
+
+func restoreDenseNames[T ~uint32](lookup func(T) (string, bool), registry map[string]T) error {
+	for raw := uint64(0); ; raw++ {
+		if raw > uint64(^uint32(0)) {
+			return ErrIDOverflow
+		}
+		id := T(uint32(raw))
+		name, ok := lookup(id)
+		if !ok {
+			return nil
+		}
+		if name == "" {
+			return fmt.Errorf("empty name at ID %d", raw)
+		}
+		if err := restoreName(registry, name, id); err != nil {
+			return err
+		}
+	}
+}
+
+func restoreName[T ~uint32](registry map[string]T, name string, id T) error {
+	if uint64(uint32(id)) != uint64(len(registry)) {
+		return fmt.Errorf("non-dense ID %d", uint32(id))
+	}
+	if prior, exists := registry[name]; exists {
+		return fmt.Errorf("duplicate name %q at IDs %d and %d", name, uint32(prior), uint32(id))
+	}
+	registry[name] = id
+	return nil
 }
 
 // Decode converts one command input and any required synthesized Tick into ordered submissions.
@@ -105,7 +199,78 @@ func (d *Decoder) Decode(input CommandInput) ([]engine.Submission, error) {
 	}
 	d.lock.Lock()
 	defer d.lock.Unlock()
-	return d.decode(input)
+	decoded, err := d.decode(input)
+	if err == nil {
+		d.associated = false
+	}
+	return decoded, err
+}
+
+// DecodeBatch transactionally decodes and privately projects one ordered HTTP command array.
+func (d *Decoder) DecodeBatch(inputs []CommandInput, state *core.State) ([][]ProjectedSubmission, *core.State, error) {
+	if d == nil {
+		return nil, nil, errors.New("nil decoder")
+	}
+	if state == nil {
+		return nil, nil, fmt.Errorf("%w: nil engine head", ErrDecoderStateMismatch)
+	}
+	d.lock.Lock()
+	defer d.lock.Unlock()
+
+	decoderState := d.snapshot()
+	if err := decoderState.matches(state); err != nil {
+		return nil, nil, err
+	}
+	projected := state
+	groups := make([][]ProjectedSubmission, len(inputs))
+	for index, input := range inputs {
+		priorPods := maps.Clone(decoderState.pods)
+		priorFleets := maps.Clone(decoderState.fleets)
+		priorSessions := maps.Clone(decoderState.sessions)
+		priorPlayers := maps.Clone(decoderState.players)
+		decoded, err := decoderState.decode(input)
+		if err != nil {
+			return nil, nil, fmt.Errorf("input %d: %w", index, err)
+		}
+		if len(decoded) == 0 {
+			return nil, nil, fmt.Errorf("%w: input %d emitted no submission", ErrProjectionMismatch, index)
+		}
+		group := make([]ProjectedSubmission, 0, len(decoded))
+		var explicitRejected bool
+		for submissionIndex, submission := range decoded {
+			next, outcome, effect, applyErr := projected.Apply(submission.Cmd)
+			result := engine.Result{Effect: effect, Err: applyErr}
+			explicit := submissionIndex == len(decoded)-1
+			if applyErr != nil {
+				var rejection *core.RejectionError
+				if !errors.As(applyErr, &rejection) || !explicit {
+					return nil, nil, fmt.Errorf("%w at input %d sequence %d: %v", ErrProjectionMismatch, index, submission.Seq, applyErr)
+				}
+				explicitRejected = true
+			} else {
+				accepted := outcome
+				result.Outcome = &accepted
+				projected = next
+			}
+			group = append(group, ProjectedSubmission{
+				Submission: submission,
+				Result:     result,
+				Version:    projected.Version(),
+			})
+		}
+		if explicitRejected {
+			decoderState.pods = priorPods
+			decoderState.fleets = priorFleets
+			decoderState.sessions = priorSessions
+			decoderState.players = priorPlayers
+		}
+		groups[index] = slices.Clip(group)
+	}
+	decoderState.associated = true
+	decoderState.headVersion = projected.Version()
+	decoderState.headFingerprint = projected.Fingerprint()
+	d.commit(decoderState)
+	return slices.Clip(groups), projected, nil
 }
 
 // DecodeJSONL decodes strict JSON objects while preserving one-based physical line diagnostics.
@@ -147,6 +312,7 @@ func (d *Decoder) DecodeJSONL(reader io.Reader) ([]engine.Submission, error) {
 		return nil, &DecodeError{Line: lineNumber + 1, Err: err}
 	}
 	d.commit(state)
+	d.associated = false
 	return slices.Clip(submissions), nil
 }
 
@@ -158,6 +324,9 @@ type decoderState struct {
 	now               core.Instant
 	nextSequence      uint64
 	sequenceExhausted bool
+	associated        bool
+	headVersion       uint64
+	headFingerprint   uint64
 }
 
 func (d *Decoder) decode(input CommandInput) ([]engine.Submission, error) {
@@ -179,6 +348,9 @@ func (d *Decoder) snapshot() decoderState {
 		now:               d.now,
 		nextSequence:      d.nextSequence,
 		sequenceExhausted: d.sequenceExhausted,
+		associated:        d.associated,
+		headVersion:       d.headVersion,
+		headFingerprint:   d.headFingerprint,
 	}
 	state.ensureRegistries()
 	return state
@@ -192,6 +364,46 @@ func (d *Decoder) commit(state decoderState) {
 	d.now = state.now
 	d.nextSequence = state.nextSequence
 	d.sequenceExhausted = state.sequenceExhausted
+	d.associated = state.associated
+	d.headVersion = state.headVersion
+	d.headFingerprint = state.headFingerprint
+}
+
+func (s decoderState) matches(state *core.State) error {
+	if !s.associated || s.now != state.Now() || s.headVersion != state.Version() || s.headFingerprint != state.Fingerprint() {
+		return ErrDecoderStateMismatch
+	}
+	restored, err := NewDecoderFromState(s.nextSequence, state)
+	if err != nil {
+		return fmt.Errorf("%w: %v", ErrDecoderStateMismatch, err)
+	}
+	if !maps.Equal(s.pods, restored.pods) || !maps.Equal(s.fleets, restored.fleets) ||
+		!maps.Equal(s.sessions, restored.sessions) || !maps.Equal(s.players, restored.players) {
+		return ErrDecoderStateMismatch
+	}
+	return nil
+}
+
+func projectionsEqual(expected, actual engine.Result) bool {
+	if (expected.Outcome == nil) != (actual.Outcome == nil) || !reflect.DeepEqual(expected.Effect, actual.Effect) {
+		return false
+	}
+	if expected.Outcome != nil && *expected.Outcome != *actual.Outcome {
+		return false
+	}
+	var expectedRejection, actualRejection *core.RejectionError
+	expectedIsRejection := errors.As(expected.Err, &expectedRejection)
+	actualIsRejection := errors.As(actual.Err, &actualRejection)
+	if expectedIsRejection != actualIsRejection {
+		return false
+	}
+	if expectedIsRejection && *expectedRejection != *actualRejection {
+		return false
+	}
+	if expected.Err == nil || actual.Err == nil {
+		return expected.Err == nil && actual.Err == nil
+	}
+	return expectedIsRejection && actualIsRejection
 }
 
 func (s *decoderState) decode(input CommandInput) ([]engine.Submission, error) {

@@ -293,6 +293,168 @@ func TestDecoderConcurrentSequencesAreUnique(t *testing.T) {
 	}
 }
 
+func TestDecodeBatchIsTransactionalAndPreservesInputGroups(t *testing.T) {
+	decoder := NewDecoder(20)
+	groups, projected, err := decoder.DecodeBatch([]CommandInput{
+		{At: 3, Kind: "pod-add", Pod: "pod-zero", Fleet: "fleet-zero", Capacity: 2},
+		{At: 3, Kind: "cordon", Pod: "pod-zero"},
+	}, &core.State{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(groups) != 2 || len(groups[0]) != 2 || len(groups[1]) != 1 {
+		t.Fatalf("decoded groups = %#v", groups)
+	}
+	if groups[0][0].Submission.Seq != 20 || groups[0][1].Submission.Seq != 21 || groups[1][0].Submission.Seq != 22 {
+		t.Fatalf("group sequences = %#v", groups)
+	}
+	if projected.Version() != 3 || groups[0][0].Version != 1 || groups[0][1].Version != 2 || groups[1][0].Version != 3 {
+		t.Fatalf("projected versions = (%d, %#v)", projected.Version(), groups)
+	}
+
+	failed := NewDecoder(50)
+	decoded, failedProjection, err := failed.DecodeBatch([]CommandInput{
+		{At: 4, Kind: "pod-add", Pod: "discarded-pod", Fleet: "discarded-fleet", Capacity: 2},
+		{At: 4, Kind: "unknown"},
+	}, &core.State{})
+	if !errors.Is(err, ErrUnknownKind) || decoded != nil || failedProjection != nil {
+		t.Fatalf("failed batch = (%#v, %#v, %v)", decoded, failedProjection, err)
+	}
+	retry, _, err := failed.DecodeBatch([]CommandInput{{At: 4, Kind: "pod-add", Pod: "pod-zero", Fleet: "fleet-zero", Capacity: 2}}, &core.State{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if retry[0][0].Submission.Seq != 50 || retry[0][1].Submission.Seq != 51 {
+		t.Fatalf("retry sequences = %#v", retry)
+	}
+	command := retry[0][1].Submission.Cmd.(core.PodAdd)
+	if command.Pod != 0 || command.Fleet != 0 {
+		t.Fatalf("retry IDs = %#v", command)
+	}
+}
+
+func TestDecodeBatchRollsBackRejectedFirstSeenNames(t *testing.T) {
+	state := mustApplyForDecoder(t, &core.State{}, core.PodAdd{
+		Pod: 0, PodName: "pod-zero", Fleet: 0, FleetName: "fleet-zero", Capacity: 4,
+	})
+	decoder, err := NewDecoderFromState(10, state)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	groups, projected, err := decoder.DecodeBatch([]CommandInput{
+		{At: 0, Kind: "confirm", Session: "discarded-session"},
+		{At: 0, Kind: "allocate", Key: "00000000000000000000000000000001", Session: "room-zero", Fleet: "fleet-zero", Players: []string{"player-zero"}, Seats: 1, Deadline: 10},
+	}, state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(groups) != 2 || len(groups[0]) != 1 || len(groups[1]) != 1 {
+		t.Fatalf("projected groups = %#v", groups)
+	}
+	var rejection *core.RejectionError
+	if !errors.As(groups[0][0].Result.Err, &rejection) || rejection.Reason != core.UnknownSession || groups[0][0].Version != 1 {
+		t.Fatalf("rejected projection = %#v", groups[0][0])
+	}
+	allocation := groups[1][0].Submission.Cmd.(core.Allocate)
+	if allocation.Session != 0 || groups[1][0].Result.Outcome == nil || groups[1][0].Version != 2 {
+		t.Fatalf("accepted projection = %#v", groups[1][0])
+	}
+
+	rejected, unchanged, err := decoder.DecodeBatch([]CommandInput{{At: 0, Kind: "confirm", Session: "another-discarded-session"}}, projected)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rejected[0][0].Submission.Seq != 12 || rejected[0][0].Version != 2 || unchanged != projected {
+		t.Fatalf("later rejection = (%#v, %p, want %p)", rejected, unchanged, projected)
+	}
+	later, final, err := decoder.DecodeBatch([]CommandInput{{
+		At: 0, Kind: "allocate", Key: "00000000000000000000000000000002", Session: "room-one", Fleet: "fleet-zero", Players: []string{"player-one"}, Seats: 1, Deadline: 10,
+	}}, unchanged)
+	if err != nil {
+		t.Fatal(err)
+	}
+	laterAllocation := later[0][0].Submission.Cmd.(core.Allocate)
+	if laterAllocation.Session != 1 || later[0][0].Submission.Seq != 13 || final.Version() != 3 {
+		t.Fatalf("later allocation = (%#v, version %d)", later[0][0], final.Version())
+	}
+}
+
+func TestDecodeBatchRetainsSynthesizedTickBeforeExplicitRejection(t *testing.T) {
+	state := mustApplyForDecoder(t, &core.State{}, core.PodAdd{
+		Pod: 0, PodName: "pod-zero", Fleet: 0, FleetName: "fleet-zero", Capacity: 4,
+	})
+	decoder, err := NewDecoderFromState(30, state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	groups, projected, err := decoder.DecodeBatch([]CommandInput{
+		{At: 5, Kind: "confirm", Session: "discarded-session"},
+		{At: 5, Kind: "allocate", Key: "00000000000000000000000000000003", Session: "room-zero", Fleet: "fleet-zero", Players: []string{"player-zero"}, Seats: 1, Deadline: 10},
+	}, state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(groups[0]) != 2 || groups[0][0].Submission.Cmd.(core.Tick).Now != 5 || groups[0][0].Version != 2 || groups[0][0].Result.Outcome == nil {
+		t.Fatalf("synthesized tick projection = %#v", groups[0])
+	}
+	var rejection *core.RejectionError
+	if !errors.As(groups[0][1].Result.Err, &rejection) || rejection.Reason != core.UnknownSession || groups[0][1].Version != 2 {
+		t.Fatalf("explicit rejection projection = %#v", groups[0][1])
+	}
+	allocation := groups[1][0].Submission.Cmd.(core.Allocate)
+	if allocation.Session != 0 || groups[1][0].Version != 3 || projected.Now() != 5 || projected.Version() != 3 {
+		t.Fatalf("post-rejection allocation = (%#v, now %d, version %d)", groups[1][0], projected.Now(), projected.Version())
+	}
+}
+
+func mustApplyForDecoder(t *testing.T, state *core.State, command core.Command) *core.State {
+	t.Helper()
+	next, _, _, err := state.Apply(command)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return next
+}
+
+func TestNewDecoderFromStateRestoresDurableNamesAndTime(t *testing.T) {
+	state := &core.State{}
+	commands := []core.Command{
+		core.PodAdd{Pod: 0, PodName: "pod-zero", Fleet: 0, FleetName: "fleet-zero", Capacity: 2},
+		core.PodAdd{Pod: 1, PodName: "pod-one", Fleet: 0, FleetName: "fleet-zero", Capacity: 2},
+		core.Allocate{
+			Key: core.IdempotencyKey{1}, Session: 0, SessionName: "room-zero", Fleet: 0,
+			Seats: 1, Players: []core.PlayerID{0}, PlayerNames: []string{"player-zero"}, Deadline: 10,
+		},
+		core.Tick{Now: 5},
+	}
+	for _, command := range commands {
+		next, _, _, err := state.Apply(command)
+		if err != nil {
+			t.Fatalf("apply %s: %v", command.Kind(), err)
+		}
+		state = next
+	}
+	decoder, err := NewDecoderFromState(90, state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cordon := mustDecodeOne(t, decoder, CommandInput{At: 5, Kind: "cordon", Pod: "pod-one"})
+	if cordon.Seq != 90 || cordon.Cmd.(core.Cordon).Pod != 1 {
+		t.Fatalf("restored pod command = %#v", cordon)
+	}
+	confirm := mustDecodeOne(t, decoder, CommandInput{At: 5, Kind: "confirm", Session: "room-zero"})
+	if confirm.Seq != 91 || confirm.Cmd.(core.Confirm).Session != 0 {
+		t.Fatalf("restored session command = %#v", confirm)
+	}
+	if _, err := decoder.Decode(CommandInput{At: 4, Kind: "tick"}); !errors.Is(err, ErrTimeRegression) {
+		t.Fatalf("restored logical time error = %v", err)
+	}
+	if _, err := NewDecoderFromState(0, nil); !errors.Is(err, ErrInvalidRecoveredState) {
+		t.Fatalf("nil recovered state error = %v", err)
+	}
+}
+
 func mustDecodeOne(t *testing.T, decoder *Decoder, input CommandInput) engine.Submission {
 	t.Helper()
 	submissions, err := decoder.Decode(input)
